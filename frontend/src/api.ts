@@ -1,0 +1,175 @@
+import { Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as FileSystem from "expo-file-system/legacy";
+
+export const API_URL = (
+  process.env.EXPO_PUBLIC_BACKEND_URL || "https://kirshi-yanter-production.up.railway.app"
+).replace(/\/$/, "");
+const BASE = `${API_URL}/api`;
+const TOKEN_KEY = "ky_access_token";
+
+const tokenStore = {
+  async get(): Promise<string | null> {
+    if (Platform.OS === "web") return AsyncStorage.getItem(TOKEN_KEY);
+    try { return await SecureStore.getItemAsync(TOKEN_KEY); } catch { return null; }
+  },
+  async set(v: string) {
+    if (Platform.OS === "web") return AsyncStorage.setItem(TOKEN_KEY, v);
+    try { await SecureStore.setItemAsync(TOKEN_KEY, v); } catch {}
+  },
+  async del() {
+    if (Platform.OS === "web") return AsyncStorage.removeItem(TOKEN_KEY);
+    try { await SecureStore.deleteItemAsync(TOKEN_KEY); } catch {}
+  },
+};
+
+export const getToken = () => tokenStore.get();
+export const setToken = (v: string) => tokenStore.set(v);
+export const clearToken = () => tokenStore.del();
+
+async function request<T = any>(path: string, opts: RequestInit & { auth?: boolean } = {}): Promise<T> {
+  const { auth = false, headers, ...rest } = opts;
+  const h: Record<string, string> = { "Content-Type": "application/json", ...((headers as any) || {}) };
+  if (auth) {
+    const t = await tokenStore.get();
+    if (t) h["Authorization"] = `Bearer ${t}`;
+  }
+  const res = await fetch(`${BASE}${path}`, { ...rest, headers: h });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = (data && (data.detail || data.message)) || `Request failed (${res.status})`;
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  return data as T;
+}
+
+export const api = {
+  // auth (passwordless, email OTP)
+  signup: (body: { name: string; mobile: string; email: string }) =>
+    request("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
+  verifyEmail: async (email: string, otp: string) => {
+    const d = await request<any>("/auth/verify-email", { method: "POST", body: JSON.stringify({ email, otp }) });
+    await setToken(d.access_token);
+    return d;
+  },
+  login: (email: string) =>
+    request<any>("/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
+  resendOtp: (email: string) => request("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email }) }),
+  me: () => request("/auth/me", { auth: true }),
+  logout: () => clearToken(),
+
+  // categories
+  categories: () => request<any[]>("/categories"),
+
+  // listings
+  listings: (params: Record<string, any> = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return request<any[]>(`/listings${qs ? `?${qs}` : ""}`);
+  },
+  myListings: () => request<any[]>("/listings/mine", { auth: true }),
+  getListing: (id: string) => request<any>(`/listings/${id}`),
+  createListing: (body: any) => request("/listings", { method: "POST", body: JSON.stringify(body), auth: true }),
+  updateListing: (id: string, body: any) => request<any>(`/listings/${id}`, { method: "PATCH", body: JSON.stringify(body), auth: true }),
+  deleteListing: (id: string) => request(`/listings/${id}`, { method: "DELETE", auth: true }),
+
+  // favorites
+  favorites: () => request<any[]>("/favorites", { auth: true }),
+  favoriteIds: () => request<{ ids: string[] }>("/favorites/ids", { auth: true }),
+  addFavorite: (id: string) => request(`/favorites/${id}`, { method: "POST", auth: true }),
+  removeFavorite: (id: string) => request(`/favorites/${id}`, { method: "DELETE", auth: true }),
+
+  // enquiries (buyer leads)
+  createEnquiry: (listing_id: string, channel: "call" | "whatsapp") =>
+    request("/enquiries", { method: "POST", body: JSON.stringify({ listing_id, channel }), auth: true }),
+  myEnquiries: () => request<any[]>("/enquiries/mine", { auth: true }),
+  unreadEnquiries: () => request<{ count: number }>("/enquiries/unread-count", { auth: true }),
+  markEnquiriesRead: () => request("/enquiries/read-all", { method: "POST", auth: true }),
+
+  // contact requests (gated call / whatsapp)
+  createContactRequest: (listing_id: string, channel: "call" | "whatsapp") =>
+    request<any>("/contact-requests", { method: "POST", body: JSON.stringify({ listing_id, channel }), auth: true }),
+  incomingRequests: () => request<any[]>("/contact-requests/incoming", { auth: true }),
+  myRequests: () => request<any[]>("/contact-requests/mine", { auth: true }),
+  requestsForListing: (listing_id: string) =>
+    request<any[]>(`/contact-requests/for-listing/${listing_id}`, { auth: true }),
+  incomingPendingCount: () => request<{ count: number }>("/contact-requests/incoming/pending-count", { auth: true }),
+  actOnRequest: (request_id: string, action: "accept" | "reject") =>
+    request<any>(`/contact-requests/${request_id}`, { method: "PATCH", body: JSON.stringify({ action }), auth: true }),
+
+  // notifications (in-app)
+  notifications: () => request<any[]>("/notifications", { auth: true }),
+  notificationsUnread: () => request<{ count: number }>("/notifications/unread-count", { auth: true }),
+  markNotificationsRead: () => request("/notifications/read-all", { method: "POST", auth: true }),
+  markNotificationRead: (id: string) => request(`/notifications/${id}/read`, { method: "POST", auth: true }),
+
+  // chat threads
+  startThread: (listing_id: string) =>
+    request<any>("/threads", { method: "POST", body: JSON.stringify({ listing_id }), auth: true }),
+  listThreads: () => request<any[]>("/threads", { auth: true }),
+  getThread: (id: string) => request<any>(`/threads/${id}`, { auth: true }),
+  threadMessages: (id: string) => request<any[]>(`/threads/${id}/messages`, { auth: true }),
+  sendMessage: (id: string, text: string) =>
+    request<any>(`/threads/${id}/messages`, { method: "POST", body: JSON.stringify({ text }), auth: true }),
+  readThread: (id: string) => request(`/threads/${id}/read`, { method: "POST", auth: true }),
+  threadsUnread: () => request<{ count: number }>("/threads/unread/count", { auth: true }),
+
+  // push notifications
+  registerPush: (body: { user_id: string; platform: string; device_token: string }) =>
+    request("/register-push", { method: "POST", body: JSON.stringify(body), auth: true }),
+
+  // admin
+  adminUsers: (q?: string) => request<any[]>(`/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, { auth: true }),
+  adminToggleBan: (id: string) => request(`/admin/users/${id}/ban`, { method: "PATCH", auth: true }),
+  adminAllListings: (status?: string) => request<any[]>(`/admin/listings${status ? `?status=${status}` : ""}`, { auth: true }),
+  adminDeleteListing: (id: string) => request(`/admin/listings/${id}`, { method: "DELETE", auth: true }),
+  adminCreateCategory: (body: any) => request("/categories", { method: "POST", body: JSON.stringify(body), auth: true }),
+  adminDeleteCategory: (key: string) => request(`/categories/${key}`, { method: "DELETE", auth: true }),
+  adminContactRequests: (status?: string) => request<any[]>(`/admin/contact-requests${status ? `?status=${status}` : ""}`, { auth: true }),
+  adminThreads: () => request<any[]>("/admin/threads", { auth: true }),
+  adminThread: (id: string) => request<any>(`/admin/threads/${id}`, { auth: true }),
+  adminThreadMessages: (id: string) => request<any[]>(`/admin/threads/${id}/messages`, { auth: true }),
+
+  // app settings (location visibility)
+  getSettings: () => request<{ show_location: boolean }>("/settings"),
+  adminUpdateSettings: (body: { show_location: boolean }) =>
+    request<{ show_location: boolean }>("/settings", { method: "PATCH", body: JSON.stringify(body), auth: true }),
+
+  // upload (returns {path, url})
+  uploadFile: async (uri: string, name: string, type: string) => {
+    const token = await tokenStore.get();
+    if (Platform.OS === "web") {
+      const form = new FormData();
+      const blob = await (await fetch(uri)).blob();
+      form.append("file", blob, name);
+      const res = await fetch(`${BASE}/upload`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Upload failed");
+      return data as { path: string; url: string };
+    }
+    // Native: use expo-file-system's multipart upload. This performs a true
+    // native multipart request and avoids the Expo fetch FormData limitation
+    // ("Unsupported FormDataPart implementation") when appending a file object.
+    const result = await FileSystem.uploadAsync(`${BASE}/upload`, uri, {
+      httpMethod: "POST",
+      uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+      fieldName: "file",
+      mimeType: type,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    let data: any = {};
+    try { data = JSON.parse(result.body || "{}"); } catch { /* non-JSON error body */ }
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(data.detail || `Upload failed (${result.status})`);
+    }
+    return data as { path: string; url: string };
+  },
+};
+
+export const fileUrl = (path: string) => `${BASE}/files/${path}`;

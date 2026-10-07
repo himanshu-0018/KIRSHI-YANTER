@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "837807093641",
+    "project_id": "krishi-yanter",
+    "storage_bucket": "krishi-yanter.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:837807093641:android:9a6466f1dbd7d66cd81358",
+        "android_client_info": {
+          "package_name": "com.himanshu.krishiyanter"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCSDYxyHAhq9GIoSN1tdWcLH5erwcA5E-c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

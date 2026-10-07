@@ -1,0 +1,54 @@
+{
+  "summary": "Backend API testing for Krishi Yanter: 13/14 tests passed (92.9%). All auth flows (signup+dev_otp, verify, login wrong-password 401, unverified 403, admin login, /me, resend-otp), categories listing (9 seeded keys verified), admin RBAC on category create, listings CRUD (create/list/mine/detail/soft-delete), invalid-category 400, auth-required 401 on listings, and object storage upload+fetch all PASS. One backend bug confirmed: POST /api/categories (admin) returns 500 because Motor mutates the inserted dict with ObjectId `_id` which FastAPI fails to serialize ('ObjectId' object is not iterable).",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/categories",
+        "issue": "Returns 500 Internal Server Error on success path. Root cause: `data = body.model_dump(); await db.categories.insert_one(data); return data` — Motor inserts `_id: ObjectId(...)` into the dict in-place, and FastAPI's response serializer raises `TypeError: 'ObjectId' object is not iterable`. Fix: either `data.pop('_id', None)` before return, or return `body.model_dump()` (a fresh copy), or project without _id. Reference: /app/backend/server.py:396-403",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "POST /api/categories",
+        "issue": "The duplicate-key guard uses a broad `except Exception` which will swallow unrelated failures and misreport them as 409. Narrow to `pymongo.errors.DuplicateKeyError`. Reference: /app/backend/server.py:400-402"
+      },
+      {
+        "endpoint": "GET /api/files/{path}",
+        "issue": "Function signature declares `token: Optional[str] = Query(None)` for web <img> auth but the token is never validated — files are effectively public. Either enforce the token check or document that files are public. Reference: /app/backend/server.py:442-449"
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_backend_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Fix POST /api/categories 500 by excluding `_id` from the response (e.g., `data.pop('_id', None)` before return) in /app/backend/server.py:create_category.",
+    "(Minor) Narrow the duplicate-key except to `pymongo.errors.DuplicateKeyError` so other errors surface correctly.",
+    "(Minor) Decide auth model for GET /api/files/{path}: either validate the Bearer/`?token=` or document public access."
+  ],
+  "critical_code_review_comments": [
+    "`create_category` returns the dict passed to Motor's `insert_one`, which Motor mutates in-place by adding `_id` → always breaks JSON serialization. Guard with `data.pop('_id', None)` or project response. Same pattern (`doc.pop('_id', None)`) is correctly used in `create_listing` at /app/backend/server.py:485 — apply the same pattern to categories.",
+    "`verify_email` compares `datetime.now(tz)` against `record['expires_at'].replace(tzinfo=timezone.utc)` — works because Mongo stores naive-UTC, but relying on `.replace` is fragile; prefer storing/reading tz-aware datetimes consistently.",
+    "`send_otp_email` logs OTP at INFO even when email is configured (fallback path only logs on failure, but dev path always logs). Acceptable for dev; ensure it is gated for prod.",
+    "`get_file` ignores the `token` param — security gap if files are meant to be private."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (new)",
+    "/app/backend/tests/test_backend_api.py (new)"
+  ],
+  "success_rate": {"backend": "92.9% (13/14)", "frontend": "not tested (backend-only run)"},
+  "seed_data_creation": "Tests create ephemeral `TEST_*@example.com` users via signup+dev_otp verify and `TEST_*` listings/categories. Listings are soft-deleted by their own test; test categories are deleted at end of their test. Unverified users and some verified test users remain in `users` collection (safe — prefixed with TEST_).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend base URL comes from frontend/.env `EXPO_PUBLIC_BACKEND_URL`. EMERGENT_EMAIL_KEY is intentionally empty — signup/resend return `dev_otp` in response. Admin pre-seeded on startup (admin@krishiyanter.com / Admin@KrishiYanter2026). Tests are in /app/backend/tests/test_backend_api.py; run with `pytest /app/backend/tests/ -v`. Only remaining failure after fix should be category-create — re-run that single test to confirm.",
+  "rca_of_issue": "POST /api/categories 500: In `create_category` (server.py:396), `data = body.model_dump()` is passed to `db.categories.insert_one(data)`. PyMongo/Motor mutates the input dict by injecting `_id: ObjectId(...)`. The handler then returns `data`, so FastAPI attempts to JSON-encode the ObjectId and raises `TypeError: 'ObjectId' object is not iterable`, producing a 500. Reproduce: login as admin, POST /api/categories with a valid payload — observe 500 and the stack trace in backend logs. Mitigation: `data.pop('_id', None)` before return (same pattern used in create_listing)."
+}

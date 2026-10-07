@@ -1,0 +1,61 @@
+{
+  "summary": "Backend-only testing for iteration 3 (Buyer Enquiries Inbox). 43/43 pytest tests PASS (100%) — 15 new tests for enquiries + 28 regression tests from iterations 1-2. All review-request assertions verified: POST /api/enquiries creates enquiry with full snapshot (listing_title, listing_price, listing_photo, seller_id, buyer_name, buyer_mobile, read:false) for both 'call' and 'whatsapp' channels; own listing -> 400; nonexistent listing -> 404 (also verified soft-deleted listing -> 404); no auth -> 401; invalid channel ('sms') -> 422; dedupe within 10 min returns the SAME enquiry_id and no duplicate doc; GET /api/enquiries/mine returns only seller's own enquiries sorted newest-first (verified with 3 enquiries + sleeps); buyer does NOT see the enquiry in their /mine; unread-count tracks correctly (0->2->read-all->0->new enquiry->1); read-all is scoped per-seller (does not touch other sellers' unread); all inbox endpoints require auth (401).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/enquiries",
+        "issue": "Dedupe silently drops the latest channel intent: if a buyer taps Call then WhatsApp within 10 min, the reused enquiry keeps channel='call' and the WhatsApp tap is not recorded anywhere. If product wants last-channel-wins or a channels list, update the dedupe branch to $set channel (or append). Reference: /app/backend/server.py:564-571"
+      },
+      {
+        "endpoint": "POST /api/enquiries",
+        "issue": "Dedupe hit still returns HTTP 201 (status_code=201 on the route) even though nothing was created; semantically 200 would be more correct for a reused resource. Harmless for clients that only read the body. Reference: /app/backend/server.py:557"
+      },
+      {
+        "endpoint": "GET /api/enquiries/mine",
+        "issue": "No pagination (hard-capped at 500) and no per-enquiry mark-read endpoint — sellers can only read-all, not mark a single enquiry read after viewing it. Consider PATCH /enquiries/{id}/read if the inbox UI needs per-item read state. Reference: /app/backend/server.py:591-606"
+      },
+      {
+        "endpoint": "server.py (file-level)",
+        "issue": "server.py is now 702 lines (>700 guideline). Recommend splitting enquiries/favorites/admin routers into modules before the next feature lands."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_enquiries.py",
+    "/app/backend/tests/test_favorites_admin.py",
+    "/app/backend/tests/test_backend_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional, minor) Decide dedupe channel semantics: keep first channel (current), update to latest, or store channels list.",
+    "(Optional, minor) Return 200 instead of 201 on dedupe hit.",
+    "(Optional, feature gap) Add per-enquiry mark-read endpoint if the seller inbox UI needs individual read state instead of only read-all.",
+    "(Optional, maintainability) Split server.py into routers (auth/listings/enquiries/favorites/admin) — now 702 lines.",
+    "NOTE: frontend wiring (Call/WhatsApp buttons recording enquiries, seller inbox screen, unread badge on Profile) was NOT tested — backend-only run requested. Schedule a frontend iteration."
+  ],
+  "critical_code_review_comments": [
+    "Dedupe lookup uses ISO-string comparison on created_at with a UTC cutoff — safe because created_at is always stored as timezone-aware UTC isoformat; consistent lexicographic ordering.",
+    "Enquiry snapshot copies listing title/price/photo at creation time (good — survives later listing edits/deletes). listing_photo is None when the listing has no photos; frontend must handle null photo.",
+    "Enquiries indexed on seller_id and (listing_id, buyer_id) at startup — dedupe and inbox queries are covered.",
+    "create_enquiry correctly rejects own-listing (400) before the dedupe check, and requires status=='active' so soft-deleted listings 404 — verified by test.",
+    "read-all and unread-count are scoped strictly by seller_id from the JWT — cross-seller isolation verified by test.",
+    "_id excluded from all enquiry responses (projection {'_id': 0} on reads, doc.pop on create)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_enquiries.py (new - 15 tests)"
+  ],
+  "success_rate": {"backend": "100% (43/43)", "frontend": "not tested (backend-only run requested)"},
+  "seed_data_creation": "Tests create ephemeral TEST_enq_* users (sellers/buyers) via signup + dev_otp verify and TEST_Enq_Listing_* listings, plus enquiry docs in the enquiries collection. All TEST_-prefixed; safe to purge. One listing soft-deleted by test; no other cleanup needed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: `cd /app/backend && python -m pytest tests/ -v --junitxml=/app/test_reports/pytest/pytest_results.xml` (pytest.ini pins -n 2 --dist loadscope). Base URL from frontend/.env EXPO_PUBLIC_BACKEND_URL. Enquiries dedupe: same (listing_id, buyer_id) within 10 min returns existing doc with ORIGINAL channel and status 201. Enquiry docs have enquiry_id, listing snapshot fields, seller_id, buyer_id/name/mobile, channel, read, created_at. Frontend integration (Call/WhatsApp tap -> POST /api/enquiries, seller inbox screen, unread badge on Profile) is untested — next iteration should cover it.",
+  "rca_of_issue": "No bugs found. All 15 new enquiry tests and 28 regression tests pass on first run."
+}

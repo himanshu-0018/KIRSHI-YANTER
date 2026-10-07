@@ -1,0 +1,72 @@
+{
+  "summary": "Backend-only testing for iteration 4 (Chat Inbox / Threads). 64/64 pytest tests PASS (100%) — 21 new tests covering threads + signup/health behavior change + 1 enquiries regression inside this file, plus 43 regression tests from iterations 1-2-3 (auth, listings, favorites, admin, enquiries) all green. All review-request assertions verified: POST /api/threads creates thread with full listing snapshot (listing_title/price/photo), channel='chat', unread counters 0, idempotent across repeat calls for same (listing_id,buyer_id); own-listing→400; nonexistent / soft-deleted listing→404; no-auth→401. POST /api/threads/{tid}/messages: buyer msg bumps unread_for_seller, seller msg bumps unread_for_buyer; last_message/last_message_at/last_sender_id all updated on thread; stranger→404; empty text→422; >2000 chars→422. GET /api/threads/{tid}/messages returns ascending by created_at; stranger→404. GET /api/threads shows both roles with role/other_name/unread_count annotations and newest-activity-first sort. GET /api/threads/{tid} 404 for stranger. POST /api/threads/{tid}/read zeros only caller's side (verified seller→only unread_for_seller=0, buyer→only unread_for_buyer=0). GET /api/threads/unread/count sums correct side (buyer sees buyer unread, seller sees seller unread). /api/health returns email_configured:true; signup response no longer contains dev_otp (EMERGENT_EMAIL_KEY is set). Existing enquiries endpoints still work.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "GET /api/threads",
+        "issue": "list_threads sorts twice (once via mongo .sort('last_message_at',-1), once in Python with fallback to created_at). The mongo sort treats None as lowest and the Python sort then re-orders. Works correctly, but one of the two sorts is redundant — drop the mongo .sort() for clarity. Reference: /app/backend/server.py:608-613"
+      },
+      {
+        "endpoint": "GET /api/threads",
+        "issue": "Response leaks buyer_mobile to the seller role (via raw thread doc) but hides seller mobile for the buyer. If product wants parity (both sides see the other's mobile, or neither), explicitly scrub buyer_mobile when role=='buyer' or vice-versa. Reference: /app/backend/server.py:614-625"
+      },
+      {
+        "endpoint": "POST /api/threads",
+        "issue": "On idempotent re-call the response is HTTP 201 even though nothing is created; 200 would be more REST-correct. Same minor nit as /api/enquiries dedupe. Reference: /app/backend/server.py:600-602"
+      },
+      {
+        "endpoint": "server.py",
+        "issue": "server.py is now 868 lines (>700 guideline). Chat/threads/enquiries/favorites/admin should be split into APIRouter modules."
+      },
+      {
+        "endpoint": "GET /api/threads/{tid}/messages",
+        "issue": "Hard-capped at 1000 messages with no pagination. For long chats this will silently truncate. Add ?limit/?before cursor pagination before chats grow."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_threads.py",
+    "/app/backend/tests/test_enquiries.py",
+    "/app/backend/tests/test_favorites_admin.py",
+    "/app/backend/tests/test_backend_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Optional, minor) Drop the mongo-side .sort() in list_threads — the Python fallback sort already handles the None-last_message_at case correctly.",
+    "(Optional, security) Scrub buyer_mobile from GET /api/threads for role=='seller'? Decide if seller should see buyer mobile pre-chat. Currently seller sees buyer mobile; buyer sees no seller mobile — asymmetric.",
+    "(Optional, pagination) Add cursor pagination to GET /api/threads/{tid}/messages (current 1000-cap will silently truncate).",
+    "(Optional, maintainability) Split server.py (868 lines) into APIRouter modules.",
+    "NOTE: Frontend wiring of the Chat Inbox (new chat screens, message bubbles, unread badges) was NOT tested — backend-only run was requested. Schedule a frontend iteration."
+  ],
+  "critical_code_review_comments": [
+    "Thread create reuses the enquiries collection and uses enquiry_id as thread_id — consistent with the design note. Dedup lookup uses (listing_id, buyer_id) with sort by created_at desc so the latest/active thread is reused.",
+    "_thread_filter correctly gates every thread endpoint on (seller_id==uid OR buyer_id==uid), so strangers get 404 everywhere.",
+    "send_message atomically updates last_message/last_message_at/last_sender_id via $set and bumps the other party's unread counter via $inc in a single update_one.",
+    "mark_thread_read correctly zeros only the caller-side counter (unread_for_seller vs unread_for_buyer) and does not touch the other side — verified by a dedicated test.",
+    "threads_unread_count sums per-role across all user's threads with a single find + Python aggregation — fine for the current 1000-thread cap; move to $sum aggregation if that grows.",
+    "listing snapshot (listing_title/price/photo) is captured at thread-create time, so later listing edits/deletes don't corrupt the thread row — same pattern as enquiries, correct.",
+    "_id excluded from all thread responses (projection {'_id': 0}) and from the message insert result via doc.pop.",
+    "Health endpoint correctly reports email_configured based on EMERGENT_EMAIL_KEY presence; signup/resend-otp correctly omit dev_otp when the key is set."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (now creates verified test users via direct mongo insert because dev_otp is no longer returned)",
+    "/app/backend/tests/test_backend_api.py (test_user fixture + resend-otp test migrated off dev_otp)",
+    "/app/backend/tests/test_enquiries.py (migrated _create_user helper to make_user fixture)",
+    "/app/backend/tests/test_favorites_admin.py (migrated _create_user helper to make_user fixture)",
+    "/app/backend/tests/test_threads.py (new - 21 tests covering chat threads + signup/health behavior)"
+  ],
+  "success_rate": {"backend": "100% (64/64)", "frontend": "not tested (backend-only run requested)"},
+  "seed_data_creation": "Tests create ephemeral verified users directly in mongo (prefix test_<label>_<hex>@example.com, name 'TEST <label> <hex>') plus TEST_Thread_Listing_*/TEST_Enq_Listing_* listings and thread/message docs. All TEST_-prefixed and safe to purge. One listing per deletion-edge-case test is soft-deleted; no other cleanup needed. Admin account is unchanged (admin@krishiyanter.com).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: `cd /app/backend && python -m pytest tests/ -v --junitxml=/app/test_reports/pytest/pytest_results.xml` (pytest.ini pins -n 2 --dist loadscope). Base URL from frontend/.env EXPO_PUBLIC_BACKEND_URL (fallback EXPO_BACKEND_URL). IMPORTANT: EMERGENT_EMAIL_KEY is now set — signup/resend-otp do NOT return dev_otp. Use the `make_user` fixture (conftest.py) which inserts a verified user directly into mongo via pymongo then logs in. Chat threads reuse the `enquiries` collection; enquiry_id = thread_id. Both /api/enquiries/* (lead-style buyer→seller) and /api/threads/* (in-app chat) coexist. For the thread list, each row is annotated with role, other_name, unread_count by the server; the raw thread doc already includes unread_for_seller/unread_for_buyer/last_message/last_message_at/last_sender_id. Frontend chat UI untested — next iteration should cover it.",
+  "rca_of_issue": "No bugs found. All 21 new thread tests + 43 regression tests pass on first run after migrating fixtures to use direct-mongo user creation (necessary because dev_otp is no longer in signup response once EMERGENT_EMAIL_KEY is set)."
+}

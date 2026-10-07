@@ -1,0 +1,130 @@
+import React from "react";
+import { View, Text, StyleSheet, Pressable, ScrollView } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import { useQuery } from "@tanstack/react-query";
+import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
+import { api } from "@/src/api";
+import { useAuth } from "@/src/auth-context";
+import { useLang } from "@/src/i18n";
+import { colors, spacing, radius } from "@/src/theme";
+
+export default function ProfileScreen() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { user, logout } = useAuth();
+  const { t, lang, setLang } = useLang();
+
+  const pendingQ = useQuery({
+    queryKey: ["requests-pending-count"],
+    queryFn: api.incomingPendingCount,
+    enabled: !!user,
+    refetchInterval: 15000,
+  });
+  const pending = pendingQ.data?.count ?? 0;
+
+  const onLogout = async () => {
+    await logout();
+    router.replace("/login");
+  };
+
+  if (!user) {
+    return (
+      <View style={[styles.c, { paddingTop: insets.top + spacing.xl, alignItems: "center" }]}>
+        <Text style={styles.hint}>{t("login_to_profile")}</Text>
+        <Pressable testID="profile-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+          <Text style={styles.btnText}>{t("login")}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: colors.surface }} contentContainerStyle={{ paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + 100, paddingHorizontal: spacing.lg }}>
+      <Text style={styles.title}>{t("account")}</Text>
+
+      <View style={styles.card}>
+        <View style={styles.avatar}>
+          <Text style={{ fontSize: 32, color: colors.onBrandPrimary, fontWeight: "800" }}>{user.name?.[0]?.toUpperCase()}</Text>
+        </View>
+        <Text style={styles.name}>{user.name}</Text>
+        <Text style={styles.email}>{user.email}</Text>
+        <Text style={styles.mobile}>{user.mobile}</Text>
+        {user.role === "admin" && <View style={styles.badge}><Text style={styles.badgeText}>ADMIN</Text></View>}
+      </View>
+
+      <Pressable testID="goto-my-ads" style={styles.row} onPress={() => router.push("/my-ads")}>
+        <MaterialDesignIcons name="format-list-bulleted" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("my_listings")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
+
+      <Pressable testID="goto-requests" style={styles.row} onPress={() => router.push("/requests")}>
+        <MaterialDesignIcons name="handshake" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("contact_requests")}</Text>
+        {pending > 0 && (
+          <View style={styles.unreadBadge} testID="requests-pending-badge">
+            <Text style={styles.unreadBadgeText}>{pending}</Text>
+          </View>
+        )}
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
+
+      <Pressable testID="goto-notifications" style={styles.row} onPress={() => router.push("/notifications")}>
+        <MaterialDesignIcons name="bell-outline" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("notifications")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
+
+      {user.role === "admin" && (
+        <Pressable testID="goto-admin" style={styles.row} onPress={() => router.push("/admin")}>
+          <MaterialDesignIcons name="shield-crown" size={22} color={colors.brandSecondary} />
+          <Text style={styles.rowText}>{t("admin_dashboard")}</Text>
+          <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+        </Pressable>
+      )}
+
+      <Text style={styles.sec}>{t("change_language")}</Text>
+      <View style={styles.langRow}>
+        <Pressable testID="lang-en" onPress={() => setLang("en")} style={[styles.langBtn, lang === "en" && styles.langBtnActive]}>
+          <Text style={[styles.langText, lang === "en" && styles.langTextActive]}>English</Text>
+        </Pressable>
+        <Pressable testID="lang-hi" onPress={() => setLang("hi")} style={[styles.langBtn, lang === "hi" && styles.langBtnActive]}>
+          <Text style={[styles.langText, lang === "hi" && styles.langTextActive]}>हिंदी</Text>
+        </Pressable>
+      </View>
+
+      <Pressable testID="logout-btn" onPress={onLogout} style={styles.logoutBtn}>
+        <MaterialDesignIcons name="logout" size={20} color={colors.error} />
+        <Text style={styles.logoutText}>{t("logout")}</Text>
+      </Pressable>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  c: { flex: 1, backgroundColor: colors.surface, paddingHorizontal: spacing.lg },
+  title: { fontSize: 24, fontWeight: "800", color: colors.onSurface, marginBottom: spacing.lg },
+  card: { backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.xl, alignItems: "center" },
+  avatar: { width: 76, height: 76, borderRadius: 38, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", marginBottom: spacing.md },
+  name: { fontSize: 20, fontWeight: "800", color: colors.onSurface },
+  email: { fontSize: 14, color: colors.muted, marginTop: 4 },
+  mobile: { fontSize: 14, color: colors.muted, marginTop: 2 },
+  badge: { marginTop: spacing.sm, backgroundColor: colors.brandSecondary, paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.sm },
+  badgeText: { color: colors.onBrandSecondary, fontSize: 11, fontWeight: "800" },
+  unreadBadge: { backgroundColor: colors.error, borderRadius: radius.pill, minWidth: 22, height: 22, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
+  unreadBadgeText: { color: colors.onError, fontSize: 11, fontWeight: "800" },
+  row: { flexDirection: "row", alignItems: "center", gap: spacing.md, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.md, marginTop: spacing.md },
+  rowText: { flex: 1, fontSize: 15, fontWeight: "700", color: colors.onSurface },
+  sec: { fontSize: 14, fontWeight: "700", color: colors.onSurfaceTertiary, marginTop: spacing.xl, marginBottom: spacing.sm },
+  langRow: { flexDirection: "row", gap: spacing.sm },
+  langBtn: { flex: 1, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, paddingVertical: 14, borderRadius: radius.md, alignItems: "center" },
+  langBtnActive: { backgroundColor: colors.brandPrimary, borderColor: colors.brandPrimary },
+  langText: { fontSize: 15, fontWeight: "600", color: colors.onSurface },
+  langTextActive: { color: colors.onBrandPrimary },
+  logoutBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: spacing.xl, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.error, paddingVertical: 14, borderRadius: radius.md },
+  logoutText: { color: colors.error, fontWeight: "700", fontSize: 15 },
+  hint: { fontSize: 15, color: colors.muted, marginBottom: spacing.md },
+  btn: { backgroundColor: colors.brandPrimary, paddingVertical: 14, paddingHorizontal: 32, borderRadius: radius.lg },
+  btnText: { color: colors.onBrandPrimary, fontWeight: "700", fontSize: 15 },
+});

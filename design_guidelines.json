@@ -1,0 +1,157 @@
+{
+  "app_name": "Krishi Yanter",
+  "personality": "1 iOS-Native Clean",
+  "personality_one_liner": "A highly readable, trust-first marketplace that brings modern classifieds clarity to rural agriculture using an earthy, grounded palette.",
+  "color": {
+    "surface": "#F9F8F6",
+    "onSurface": "#1A2421",
+    "surfaceSecondary": "#FFFFFF",
+    "onSurfaceSecondary": "#1A2421",
+    "surfaceTertiary": "#EBE8E0",
+    "onSurfaceTertiary": "#3E4D45",
+    "surfaceInverse": "#1F2E25",
+    "onSurfaceInverse": "#FFFFFF",
+    "brand": "#2A6F41",
+    "onBrand": "#FFFFFF",
+    "brandPrimary": "#2A6F41",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#D48D1D",
+    "onBrandSecondary": "#FFFFFF",
+    "brandTertiary": "#D8E6DC",
+    "onBrandTertiary": "#194A2B",
+    "success": "#287D3C",
+    "onSuccess": "#FFFFFF",
+    "warning": "#D48D1D",
+    "onWarning": "#FFFFFF",
+    "error": "#B93826",
+    "onError": "#FFFFFF",
+    "info": "#3B6B59",
+    "onInfo": "#FFFFFF",
+    "border": "#E3DFD5",
+    "borderStrong": "#C4BEAF",
+    "divider": "#E8E4DA",
+    "muted": "#5C6B61"
+  },
+  "typography": {
+    "displayFontFamily": "Plus Jakarta Sans",
+    "textFontFamily": "Plus Jakarta Sans",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous touch targets (min 44x44pt). Use consistent padding to prevent clutter. Large inputs for less tech-savvy users.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "1",
+  "navigation": "bottom_tabs",
+  "icon_set": "MaterialCommunityIcons",
+  "glassmorphism": {
+    "enabled": "true",
+    "do's": [
+      "Bottom tab bar when content scrolls behind it",
+      "Sticky header backgrounds over scrolling content (e.g. Listing detail back bar)",
+      "Floating action buttons (FAB) over a tinted background",
+      "Sticky bottom contact bar in Listing detail"
+    ],
+    "dont's": [
+      "Every button",
+      "List rows",
+      "Form inputs",
+      "Dense data cards"
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Onboarding & Auth",
+      "purpose": "Language selection (English/Hindi) and low-friction email OTP login.",
+      "states": {
+        "loading": "Centered spinner",
+        "empty": "N/A",
+        "error": "Readable message with a Retry button"
+      },
+      "layout": "Full-bleed hero image with vertical gradient scrim (transparent to surfaceInverse). Large sticky primary button at the bottom for language choice, transitioning to a simple Email input and OTP flow inside a bottom sheet or centered card."
+    },
+    {
+      "name": "Home Feed",
+      "purpose": "Discover categories and latest listings quickly.",
+      "states": {
+        "loading": "Skeleton grid",
+        "empty": "Illustration of an empty field/basket + 'No equipment found' + 'Clear Filters' button.",
+        "error": "Readable message with a Retry button"
+      },
+      "layout": "Three-layer hierarchy: 1. Utility (Top location/profile/search bar), 2. Navigation (Horizontal scroll of 9 category chips using tinted icon containers), 3. Discovery (2-column product grid with large imagery, bold price, muted location). A sticky floating Action Button (FAB) for 'Sell' in the bottom right corner."
+    },
+    {
+      "name": "Sell Flow (Multi-step)",
+      "purpose": "Dynamic form to list agricultural equipment.",
+      "states": {
+        "loading": "Overlay spinner during upload",
+        "empty": "N/A",
+        "error": "Field-level validation text in error color."
+      },
+      "layout": "Single column, large touch targets. Top progress indicator. Forms have labels above inputs. 'Photos & Videos' step has a large dashed upload area. Sticky 'Continue'/'Submit' button anchored at the bottom inside KeyboardAvoidingView."
+    },
+    {
+      "name": "Listing Detail",
+      "purpose": "Evaluate equipment and contact seller.",
+      "states": {
+        "loading": "Skeleton UI for details",
+        "empty": "Listing removed message",
+        "error": "Failed to load listing with Retry button"
+      },
+      "layout": "Edge-to-edge image carousel at the top with a top gradient scrim for the back button. Information card underneath with bold price and title. Distinct specification grid (HP, Year, Condition). Sticky glass bottom bar containing 'Call' and 'WhatsApp' buttons."
+    }
+  ],
+  "images": {
+    "hero_bg": {
+      "url": "https://images.unsplash.com/photo-1606739211185-2c846d734a6d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODh8MHwxfHNlYXJjaHwxfHxJbmRpYW4lMjBhZ3JpY3VsdHVyZSUyMGZpZWxkJTIwdHJhY3RvciUyMHN1bnNldHxlbnwwfHx8fDE3OTA5MjM1OTF8MA&ixlib=rb-4.1.0&q=85",
+      "dark": "https://images.unsplash.com/photo-1655817683086-c052b65f781f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODh8MHwxfHNlYXJjaHwyfHxJbmRpYW4lMjBhZ3JpY3VsdHVyZSUyMGZpZWxkJTIwdHJhY3RvciUyMHN1bnNldHxlbnwwfHx8fDE3OTA5MjM1OTF8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Indian agriculture field tractor at sunset"
+    },
+    "empty_state": {
+      "url": "https://images.unsplash.com/photo-1612725745247-1a4321e92a67?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTJ8MHwxfHNlYXJjaHwxfHxlbXB0eSUyMGJhc2tldCUyMGhhcnZlc3R8ZW58MHx8fHwxNzkwOTIzNTkxfDA&ixlib=rb-4.1.0&q=85",
+      "alt": "Empty basket harvest"
+    },
+    "tractor_sample": {
+      "url": "https://images.unsplash.com/photo-1763101005003-3690b15960d7?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzF8MHwxfHNlYXJjaHwxfHxNYWhpbmRyYSUyMHRyYWN0b3IlMjB0cmFuc3BhcmVudHxlbnwwfHx8fDE3OTA5MjM1OTF8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Red tractor"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Adhere strictly to the iOS-Native Clean personality. Do not use generic AI purples/blues. The color palette must remain earthy (forest green, warm whites, harvest gold) to match the agricultural domain.",
+    "Implement the home screen using a 3-layer hierarchy (Utility -> Navigation -> Discovery grid) found during UI research for classified apps.",
+    "Use MaterialCommunityIcons for all categories (e.g., 'tractor' for Tractor, 'pitchfork' for Cultivator, etc.). Place these icons inside brandTertiary tinted rounded squares for a premium feel without needing custom SVGs.",
+    "Ensure large touch targets (min 44x44) and highly legible typography (Plus Jakarta Sans) since the target audience (Indian farmers) might be less tech-savvy.",
+    "Implement sticky CTAs on all scrollable screens, specifically a sticky 'Post Ad / Sell' FAB on the Home screen and a sticky 'Contact Seller' glass bottom bar on Listing Details.",
+    "Enforce the gradient-to-dark scrim pattern whenever text or controls are placed over images (e.g., Onboarding hero image, Listing detail carousel)."
+  ]
+}
