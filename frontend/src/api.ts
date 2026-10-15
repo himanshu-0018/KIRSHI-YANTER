@@ -7,20 +7,78 @@ export const API_URL = (
   process.env.EXPO_PUBLIC_BACKEND_URL || "https://kirshi-yanter-production.up.railway.app"
 ).replace(/\/$/, "");
 const BASE = `${API_URL}/api`;
-const TOKEN_KEY = "ky_access_token";
+
+export const TOKEN_KEY = "ky_access_token";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** True when the server positively rejected our credentials (401/403).
+ *  Network hiccups, timeouts and 5xx must NOT be treated as "logged out". */
+export const isAuthError = (e: unknown): boolean => {
+  const status = (e as Partial<ApiError> | null)?.status;
+  return status === 401 || status === 403;
+};
+
+// ---------------------------------------------------------------------------
+// Token storage — deliberately redundant so a session NEVER disappears.
+//
+// AsyncStorage is written first: unlike SecureStore it cannot be wiped by an
+// Android keystore/lock-screen change, and it is readable on every platform.
+// SecureStore (Keychain / EncryptedSharedPreferences) is written second and is
+// preferred on read when available, keeping the token encrypted at rest.
+// A failed SecureStore write is therefore non-fatal: the session stays alive.
+// ---------------------------------------------------------------------------
+async function secureGet(key: string): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
 
 const tokenStore = {
+  /** Cheap synchronous mirror of the session, safe for React state. */
+  cached: null as string | null,
+
   async get(): Promise<string | null> {
-    if (Platform.OS === "web") return AsyncStorage.getItem(TOKEN_KEY);
-    try { return await SecureStore.getItemAsync(TOKEN_KEY); } catch { return null; }
+    // 1. Secure, encrypted copy (preferred).
+    if (Platform.OS !== "web") {
+      const secure = await secureGet(TOKEN_KEY);
+      if (secure) { tokenStore.cached = secure; return secure; }
+    }
+    // 2. Durable mirror (also the web implementation).
+    try {
+      const legacy = await AsyncStorage.getItem(TOKEN_KEY);
+      if (legacy) {
+        tokenStore.cached = legacy;
+        // Self-heal: SecureStore lost the value (e.g. keystore reset) — restore it.
+        if (Platform.OS !== "web") {
+          SecureStore.setItemAsync(TOKEN_KEY, legacy).catch(() => {});
+        }
+        return legacy;
+      }
+    } catch { /* fall through */ }
+    tokenStore.cached = null;
+    return null;
   },
+
   async set(v: string) {
-    if (Platform.OS === "web") return AsyncStorage.setItem(TOKEN_KEY, v);
-    try { await SecureStore.setItemAsync(TOKEN_KEY, v); } catch {}
+    tokenStore.cached = v;
+    try { await AsyncStorage.setItem(TOKEN_KEY, v); } catch { /* ignore */ }
+    try { await SecureStore.setItemAsync(TOKEN_KEY, v); } catch { /* ignore */ }
   },
+
   async del() {
-    if (Platform.OS === "web") return AsyncStorage.removeItem(TOKEN_KEY);
-    try { await SecureStore.deleteItemAsync(TOKEN_KEY); } catch {}
+    tokenStore.cached = null;
+    try { await AsyncStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+    try { await SecureStore.deleteItemAsync(TOKEN_KEY); } catch { /* ignore */ }
   },
 };
 
@@ -35,11 +93,20 @@ async function request<T = any>(path: string, opts: RequestInit & { auth?: boole
     const t = await tokenStore.get();
     if (t) h["Authorization"] = `Bearer ${t}`;
   }
-  const res = await fetch(`${BASE}${path}`, { ...rest, headers: h });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { ...rest, headers: h });
+  } catch {
+    // Offline / DNS / TLS failure — surface a retryable error and keep the session.
+    throw new ApiError(
+      "No internet connection. Please check your network and try again.",
+      0,
+    );
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = (data && (data.detail || data.message)) || `Request failed (${res.status})`;
-    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    throw new ApiError(typeof msg === "string" ? msg : JSON.stringify(msg), res.status);
   }
   return data as T;
 }
@@ -57,6 +124,12 @@ export const api = {
     request<any>("/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
   resendOtp: (email: string) => request("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email }) }),
   me: () => request("/auth/me", { auth: true }),
+  /** Silent re-issue of a long-lived token; used to keep sessions alive forever. */
+  refreshSession: async () => {
+    const d = await request<{ access_token: string; user: any }>("/auth/refresh", { method: "POST", auth: true });
+    if (d?.access_token) await setToken(d.access_token);
+    return d;
+  },
   logout: () => clearToken(),
 
   // categories
@@ -150,7 +223,7 @@ export const api = {
         body: form,
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || "Upload failed");
+      if (!res.ok) throw new ApiError(data.detail || "Upload failed", res.status);
       return data as { path: string; url: string };
     }
     // Native: use expo-file-system's multipart upload. This performs a true
@@ -166,7 +239,7 @@ export const api = {
     let data: any = {};
     try { data = JSON.parse(result.body || "{}"); } catch { /* non-JSON error body */ }
     if (result.status < 200 || result.status >= 300) {
-      throw new Error(data.detail || `Upload failed (${result.status})`);
+      throw new ApiError(data.detail || `Upload failed (${result.status})`, result.status);
     }
     return data as { path: string; url: string };
   },
