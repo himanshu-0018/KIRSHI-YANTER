@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, FlatList, Pressable, TextInput, ActivityIndicator, Image, Linking } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator, Image, Linking } from "react-native";
+import { KeyboardChatScrollView, KeyboardStickyView } from "react-native-keyboard-controller";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,7 +18,7 @@ export default function ChatScreen() {
   const qc = useQueryClient();
   const { user, loading: authLoading } = useAuth();
   const { t } = useLang();
-  const listRef = useRef<FlatList>(null);
+  const listRef = useRef<any>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -29,6 +29,25 @@ export default function ChatScreen() {
     enabled: !!id && !!user,
     refetchInterval: 4000,
   });
+
+  const t_ = threadQ.data;
+  const listingId = t_?.listing_id;
+  const isSeller = t_?.role === "seller";
+
+  // Contact must be REQUESTED and ACCEPTED before the call action unlocks —
+  // exactly the same gate the listing detail page uses.
+  const reqQ = useQuery({
+    queryKey: ["thread-contact-requests", listingId],
+    queryFn: () => api.requestsForListing(String(listingId)),
+    enabled: !!listingId && !!user,
+    refetchInterval: 10000,
+  });
+  const acceptedRequest = (reqQ.data || []).find((r: any) => r.status === "accepted");
+  const contactUnlocked = !!acceptedRequest;
+  const otherMobile = isSeller
+    ? acceptedRequest?.buyer_mobile || t_?.buyer_mobile
+    : acceptedRequest?.seller_mobile || t_?.seller_mobile;
+  const canCall = contactUnlocked && !!otherMobile;
 
   // Mark read on open & when new messages arrive
   useEffect(() => {
@@ -65,20 +84,13 @@ export default function ChatScreen() {
   }
   if (!user) { router.replace("/login"); return null; }
 
-  const t_ = threadQ.data;
-  const canCall = t_?.role === "seller" && t_?.buyer_mobile;
-
   const callOther = () => {
     if (!canCall) return;
-    Linking.openURL(`tel:${t_.buyer_mobile}`);
+    Linking.openURL(`tel:${otherMobile}`);
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior="padding"
-      keyboardVerticalOffset={0}
-      style={{ flex: 1, backgroundColor: colors.surface }}
-    >
+    <View style={{ flex: 1, backgroundColor: colors.surface }}>
       <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
         <Pressable testID="chat-back" onPress={() => router.back()}>
           <MaterialDesignIcons name="arrow-left" size={24} color={colors.onSurface} />
@@ -108,66 +120,72 @@ export default function ChatScreen() {
         )}
       </View>
 
-      <FlatList
-        ref={listRef}
+      {/* KeyboardChatScrollView keeps the newest bubbles above the keyboard and
+          manages its own content inset, so the composer below is never covered. */}
+      <KeyboardChatScrollView
+        ref={listRef as any}
         testID="messages-list"
-        data={msgsQ.data || []}
-        keyExtractor={(m) => m.msg_id}
+        style={{ flex: 1 }}
         contentContainerStyle={{ padding: spacing.md, paddingBottom: spacing.sm, gap: 4 }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
-        ListEmptyComponent={
-          msgsQ.isLoading ? (
-            <View style={{ padding: spacing.xl }}><ActivityIndicator color={colors.brandPrimary} /></View>
-          ) : (
-            <View style={styles.emptyChat}>
-              <Text style={{ fontSize: 36 }}>👋</Text>
-              <Text style={styles.emptyText}>{t("say_hello")}</Text>
-            </View>
-          )
-        }
-        renderItem={({ item, index }) => {
-          const mine = item.sender_id === user.user_id;
-          const prev = (msgsQ.data || [])[index - 1];
-          const showDay = !prev || !dayjs(prev.created_at).isSame(item.created_at, "day");
-          return (
-            <View>
-              {showDay && (
-                <View style={styles.dayWrap}>
-                  <Text style={styles.dayText}>{dayjs(item.created_at).format("DD MMM YYYY")}</Text>
-                </View>
-              )}
-              <View style={[styles.bubbleWrap, mine ? styles.right : styles.left]}>
-                <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
-                  <Text style={[styles.msgText, mine ? styles.msgMine : styles.msgTheirs]}>{item.text}</Text>
-                  <Text style={[styles.msgTime, mine ? { color: "rgba(255,255,255,0.75)" } : { color: colors.muted }]}>
-                    {dayjs(item.created_at).format("HH:mm")}
-                  </Text>
+      >
+        {msgsQ.isLoading ? (
+          <View style={{ padding: spacing.xl }}><ActivityIndicator color={colors.brandPrimary} /></View>
+        ) : (msgsQ.data || []).length === 0 ? (
+          <View style={styles.emptyChat}>
+            <Text style={{ fontSize: 36 }}>👋</Text>
+            <Text style={styles.emptyText}>{t("say_hello")}</Text>
+          </View>
+        ) : (
+          (msgsQ.data || []).map((item: any, index: number) => {
+            const mine = item.sender_id === user.user_id;
+            const prev = (msgsQ.data || [])[index - 1];
+            const showDay = !prev || !dayjs(prev.created_at).isSame(item.created_at, "day");
+            return (
+              <View key={item.msg_id}>
+                {showDay && (
+                  <View style={styles.dayWrap}>
+                    <Text style={styles.dayText}>{dayjs(item.created_at).format("DD MMM YYYY")}</Text>
+                  </View>
+                )}
+                <View style={[styles.bubbleWrap, mine ? styles.right : styles.left]}>
+                  <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
+                    <Text style={[styles.msgText, mine ? styles.msgMine : styles.msgTheirs]}>{item.text}</Text>
+                    <Text style={[styles.msgTime, mine ? { color: "rgba(255,255,255,0.75)" } : { color: colors.muted }]}>
+                      {dayjs(item.created_at).format("HH:mm")}
+                    </Text>
+                  </View>
                 </View>
               </View>
-            </View>
-          );
-        }}
-      />
+            );
+          })
+        )}
+      </KeyboardChatScrollView>
 
-      <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
-        <TextInput
-          testID="chat-input"
-          style={styles.input}
-          value={text}
-          onChangeText={setText}
-          placeholder={t("type_message")}
-          placeholderTextColor={colors.muted}
-          multiline
-          maxLength={2000}
-          onSubmitEditing={send}
-          blurOnSubmit={false}
-          onFocus={() => setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 250)}
-        />
-        <Pressable testID="chat-send-btn" onPress={send} style={[styles.sendBtn, (!text.trim() || sending) && { opacity: 0.4 }]} disabled={!text.trim() || sending}>
-          {sending ? <ActivityIndicator color="#FFF" /> : <MaterialDesignIcons name="send" size={22} color={colors.onBrandPrimary} />}
-        </Pressable>
-      </View>
-    </KeyboardAvoidingView>
+      {/* KeyboardStickyView rides up with the keyboard on iOS and Android, so the
+          composer is never hidden underneath it (WhatsApp-style behaviour). */}
+      <KeyboardStickyView>
+        <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+          <TextInput
+            testID="chat-input"
+            style={styles.input}
+            value={text}
+            onChangeText={setText}
+            placeholder={t("type_message")}
+            placeholderTextColor={colors.muted}
+            multiline
+            maxLength={2000}
+            blurOnSubmit={false}
+            onFocus={() => setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 250)}
+          />
+          <Pressable testID="chat-send-btn" onPress={send} style={[styles.sendBtn, (!text.trim() || sending) && { opacity: 0.4 }]} disabled={!text.trim() || sending}>
+            {sending ? <ActivityIndicator color="#FFF" /> : <MaterialDesignIcons name="send" size={22} color={colors.onBrandPrimary} />}
+          </Pressable>
+        </View>
+      </KeyboardStickyView>
+    </View>
   );
 }
 
@@ -193,6 +211,6 @@ const styles = StyleSheet.create({
   emptyChat: { alignItems: "center", padding: spacing.xxxl },
   emptyText: { fontSize: 14, color: colors.muted, marginTop: spacing.sm },
   inputBar: { flexDirection: "row", alignItems: "flex-end", gap: spacing.sm, paddingHorizontal: spacing.md, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surfaceSecondary },
-  input: { flex: 1, maxHeight: 120, minHeight: 40, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, paddingHorizontal: 14, paddingVertical: 10, fontSize: 15, color: colors.onSurface },
+  input: { flex: 1, maxHeight: 120, minHeight: 44, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, paddingHorizontal: 14, paddingVertical: 10, fontSize: 15, color: colors.onSurface },
   sendBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center" },
 });
