@@ -1,16 +1,17 @@
-import React, { useState } from "react";
-import { View, Text, StyleSheet, Pressable, ScrollView, TextInput, Image, ActivityIndicator } from "react-native";
+import React, { useCallback, useRef, useState } from "react";
+import { View, Text, StyleSheet, Pressable, ScrollView, TextInput, Image, ActivityIndicator, BackHandler } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as ImagePicker from "expo-image-picker";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
 import { Picker } from "@react-native-picker/picker";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { api, fileUrl } from "@/src/api";
 import { useLang } from "@/src/i18n";
 import { useAuth } from "@/src/auth-context";
 import { getSchema, optionLabel } from "@/src/schemas";
+import { translateApiError } from "@/src/errors";
 import { useToast } from "@/src/toast";
 import { useCameraCapture } from "@/src/components/camera-capture";
 import { colors, spacing, radius } from "@/src/theme";
@@ -21,6 +22,7 @@ const MIN_PHOTOS = 4;
 export default function SellScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const qc = useQueryClient();
   const { t, lang } = useLang();
   const { user } = useAuth();
   const toast = useToast();
@@ -44,21 +46,37 @@ export default function SellScreen() {
   const [submitting, setSubmitting] = useState(false);
   const camera = useCameraCapture((assets) => uploadAssets(assets));
 
-  if (!user) {
-    return (
-      <View style={[styles.c, { paddingTop: insets.top + spacing.xl, alignItems: "center" }]}>
-        <Text style={styles.hint}>{t("please_login_post")}</Text>
-        <Pressable testID="sell-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
-          <Text style={styles.btnText}>{t("login")}</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
-  const reset = () => {
+  const reset = useCallback(() => {
     setStep("category"); setCat(null); setDetails({}); setPhotos([]); setPrice("");
     setState(""); setDistrict(""); setVillage(""); setErr("");
-  };
+  }, []);
+
+  /** One shared "previous step" action. The header arrow and the phone's own
+   *  back button/gesture both call this, so the two can never disagree. */
+  const goBack = useCallback(() => {
+    setErr("");
+    if (step === "form") reset();
+    else if (step === "photos") setStep("form");
+    else if (step === "price") setStep("photos");
+  }, [step, reset]);
+
+  // Keep the latest handler available to the (mount-once) BackHandler listener.
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+
+  useFocusEffect(
+    useCallback(() => {
+      // On the category step there is nothing to go back to inside this screen,
+      // so the system back gesture keeps its normal behaviour (leave the tab).
+      if (step === "category") return;
+
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        goBackRef.current();
+        return true; // handled — don't unwind the navigation stack
+      });
+      return () => sub.remove();
+    }, [step]),
+  );
 
   const uploadAssets = async (assets: ImagePicker.ImagePickerAsset[]) => {
     setUploading(true); setErr("");
@@ -69,7 +87,7 @@ export default function SellScreen() {
         const up = await api.uploadFile(a.uri, name, type);
         setPhotos((p) => [...p, up.path]);
       }
-    } catch (e: any) { setErr(String(e.message)); }
+    } catch (e: any) { setErr(translateApiError(e, t)); }
     finally { setUploading(false); }
   };
 
@@ -85,7 +103,7 @@ export default function SellScreen() {
 
   const submit = async () => {
     setErr("");
-    if (photos.length < MIN_PHOTOS) { setErr(t("min_photos")); setStep("photos"); return; }
+    if (photos.length < MIN_PHOTOS) { setErr(t("min_photos_error")); setStep("photos"); return; }
     if (!price || !district || !village || !sellerName || !sellerMobile) { setErr(t("fill_required")); return; }
     setSubmitting(true);
     try {
@@ -104,11 +122,26 @@ export default function SellScreen() {
         whatsapp,
       });
       reset();
-      toast.show(t("ad_posted_success"), "success");
-      router.replace("/my-ads");
-    } catch (e: any) { setErr(String(e.message)); }
+      qc.invalidateQueries({ queryKey: ["listings"] });
+      qc.invalidateQueries({ queryKey: ["my-listings"] });
+      toast.show(t("posted_success"), "success");
+      // Replace (not push) so the freshly-posted ad can't strand the user on a
+      // dead screen with a non-working back button.
+      router.replace("/(tabs)");
+    } catch (e: any) { setErr(translateApiError(e, t)); }
     finally { setSubmitting(false); }
   };
+
+  if (!user) {
+    return (
+      <View style={[styles.c, { paddingTop: insets.top + spacing.xl, alignItems: "center" }]}>
+        <Text style={styles.hint}>{t("please_login_post")}</Text>
+        <Pressable testID="sell-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+          <Text style={styles.btnText}>{t("login")}</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   // Category selection
   if (step === "category") {
@@ -142,11 +175,12 @@ export default function SellScreen() {
   }
 
   const sections = cat ? getSchema(cat.schema_type) : [];
+  const photosReady = photos.length >= MIN_PHOTOS;
 
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.surface }}>
       <View style={[styles.header, { paddingTop: insets.top + spacing.sm }]}>
-        <Pressable testID="form-back" onPress={() => step === "form" ? reset() : setStep(step === "photos" ? "form" : "photos")}>
+        <Pressable testID="form-back" onPress={goBack}>
           <Text style={{ color: colors.brandPrimary, fontSize: 16 }}>← {t("back")}</Text>
         </Pressable>
         <Text style={styles.title}>{cat?.emoji} {lang === "hi" ? cat?.label_hi : cat?.label_en}</Text>
@@ -207,9 +241,13 @@ export default function SellScreen() {
               </View>
             )}
             {camera.sheet}
-            <Text testID="photos-count" style={[styles.hint, { color: photos.length >= MIN_PHOTOS ? colors.brandPrimary : colors.error, fontWeight: "700" }]}>
+            <Text testID="photos-count" style={[styles.hint, { color: photosReady ? colors.brandPrimary : colors.error, fontWeight: "700" }]}>
               {photos.length} {t("photos_count")}
             </Text>
+            {/* The rule is stated here, on the step where it can actually be fixed. */}
+            {!photosReady && (
+              <Text testID="photos-min-error" style={styles.warn}>{t("min_photos_error")}</Text>
+            )}
             <View style={styles.photoGrid}>
               {photos.map((p, i) => (
                 <View key={p} style={styles.photoBox}>
@@ -278,11 +316,11 @@ export default function SellScreen() {
         {step === "photos" && (
           <Pressable
             testID="next-to-price"
-            style={[styles.btn, photos.length < MIN_PHOTOS && { opacity: 0.5 }]}
-            onPress={() => {
-              if (photos.length < MIN_PHOTOS) { setErr(t("min_photos")); return; }
-              setErr(""); setStep("price");
-            }}
+            /* Blocked outright below 4 photos — the message is already visible
+               on this step, so nobody reaches the end only to be rejected. */
+            disabled={!photosReady}
+            style={[styles.btn, !photosReady && styles.btnDisabled]}
+            onPress={() => { setErr(""); setStep("price"); }}
           >
             <Text style={styles.btnText}>{t("next")}</Text>
           </Pressable>
@@ -325,7 +363,9 @@ const styles = StyleSheet.create({
   toggleText: { fontSize: 14, color: colors.onSurface, fontWeight: "600" },
   footer: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.divider },
   btn: { backgroundColor: colors.brandPrimary, paddingVertical: 15, borderRadius: radius.lg, alignItems: "center" },
+  btnDisabled: { opacity: 0.45 },
   btnText: { color: colors.onBrandPrimary, fontSize: 16, fontWeight: "700" },
   err: { color: colors.error, textAlign: "center", marginTop: spacing.sm },
+  warn: { color: colors.error, fontSize: 13, fontWeight: "700", marginBottom: spacing.md },
   hint: { fontSize: 13, color: colors.muted, marginBottom: spacing.md },
 });
