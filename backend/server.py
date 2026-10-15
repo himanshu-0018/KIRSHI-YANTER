@@ -37,7 +37,10 @@ MONGO_URL = os.environ['MONGO_URL']
 DB_NAME = os.environ['DB_NAME']
 JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ISSUER = os.environ.get('JWT_ISSUER', 'krishi-yanter')
-JWT_MINUTES = int(os.environ.get('JWT_MINUTES', '10080'))
+# Sessions are meant to survive until the user taps Logout. The default is 10 years
+# (~5256000 minutes) and clients silently rotate the token on every app start via
+# POST /api/auth/refresh, so the effective session never expires in practice.
+JWT_MINUTES = int(os.environ.get('JWT_MINUTES', '5256000'))
 OTP_PEPPER = os.environ['OTP_PEPPER'].encode()
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', 'admin@krishiyanter.com').lower()
 ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'Admin@KrishiYanter2026')
@@ -563,6 +566,17 @@ async def login(body: LoginIn):
 @api.get("/auth/me")
 async def me(user=Depends(current_user)):
     return user
+
+
+@api.post("/auth/refresh", response_model=Token)
+async def refresh_token(user=Depends(current_user)):
+    """Silently re-issue a long-lived token for an already-authenticated user.
+
+    Called by the app on launch and whenever it returns to the foreground, so a
+    signed-in session keeps rolling forward and is never dropped because of token
+    expiry. Users only ever leave a session via the Logout button.
+    """
+    return Token(access_token=make_token(user), user=user)
 
 
 # ---- Categories ----
