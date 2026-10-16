@@ -94,12 +94,49 @@ def main():
     g.add_argument("--check", metavar="EMAIL", help="show admins and this account's role (read-only)")
     g.add_argument("--grant", metavar="EMAIL", help="give this account the admin role")
     g.add_argument("--revoke", metavar="EMAIL", help="remove the admin role from this account")
+    g.add_argument(
+        "--revoke-all-others",
+        action="store_true",
+        help=f"demote EVERY admin except ADMIN_EMAIL ({ADMIN_EMAIL or 'not set'})",
+    )
     args = ap.parse_args()
 
     db = get_db()
 
     if args.check:
         show(db, args.check)
+        return
+
+    # ---- make ADMIN_EMAIL the only admin ----
+    if args.revoke_all_others:
+        if not ADMIN_EMAIL:
+            sys.exit("ADMIN_EMAIL is not set in backend/.env — refusing to touch any roles.")
+        keeper = db.users.find_one({"email": ADMIN_EMAIL}, {"_id": 0, "email": 1, "role": 1})
+        others = list(db.users.find({"role": "admin", "email": {"$ne": ADMIN_EMAIL}},
+                                    {"_id": 0, "email": 1}))
+        if not others:
+            print(f"Nothing to do — {ADMIN_EMAIL} is already the only admin.")
+        else:
+            print(f"The only admin will be: {ADMIN_EMAIL}"
+                  + ("" if keeper else "   (WARNING: that account does not exist yet!)"))
+            print(f"Admin access will be REMOVED from {len(others)} account(s):")
+            for o in others:
+                print(f"   - {o['email']}")
+            if not keeper:
+                sys.exit(
+                    "\nRefusing to continue: ADMIN_EMAIL has no account, so this would "
+                    "leave the app with ZERO admins.\n"
+                    "Sign up / verify that email first, then run this again."
+                )
+            if keeper.get("role") != "admin":
+                print(f"Note: {ADMIN_EMAIL} is not admin yet — promoting it now.")
+                db.users.update_one({"email": ADMIN_EMAIL}, {"$set": {"role": "admin"}})
+            res = db.users.update_many(
+                {"role": "admin", "email": {"$ne": ADMIN_EMAIL}}, {"$set": {"role": "user"}}
+            )
+            print(f"\n✅ removed admin from {res.modified_count} account(s)")
+        print()
+        show(db)
         return
 
     email = (args.grant or args.revoke).strip().lower()
