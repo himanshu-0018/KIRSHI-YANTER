@@ -420,6 +420,32 @@ async def startup():
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
         logger.info(f"Seeded admin: {ADMIN_EMAIL}")
+    elif existing.get("role") != "admin" and existing.get("email_verified"):
+        # The account already exists (e.g. you signed up normally before setting
+        # ADMIN_EMAIL) but never received the role. Promote it, so pointing
+        # ADMIN_EMAIL at an address just works instead of silently leaving you
+        # without the Admin Dashboard. Only VERIFIED accounts qualify, so an
+        # unverified signup can never claim admin access this way.
+        await db.users.update_one({"email": ADMIN_EMAIL}, {"$set": {"role": "admin"}})
+        logger.info(f"Promoted existing account to admin via ADMIN_EMAIL: {ADMIN_EMAIL}")
+    elif existing.get("role") == "admin":
+        logger.info(f"Admin account already active: {ADMIN_EMAIL}")
+    else:
+        logger.warning(
+            f"ADMIN_EMAIL {ADMIN_EMAIL} exists but is not email-verified yet — "
+            "verify that address in the app to activate admin access."
+        )
+
+    # Warn about privileged accounts left behind when the admin email is moved,
+    # so an old seeded admin doesn't linger unnoticed.
+    stale_admins = await db.users.find(
+        {"role": "admin", "email": {"$ne": ADMIN_EMAIL}}, {"_id": 0, "email": 1}
+    ).to_list(20)
+    if stale_admins:
+        logger.warning(
+            "Other admin accounts still exist (not the configured ADMIN_EMAIL): "
+            + ", ".join(a["email"] for a in stale_admins)
+        )
 
     logger.info(f"Krishi Yanter API started | email_configured={EMAIL_CONFIGURED}")
 
