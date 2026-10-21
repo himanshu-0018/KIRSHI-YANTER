@@ -1,9 +1,12 @@
 """Krishi Yanter - Agricultural Marketplace Backend."""
 import os
+import asyncio
 import hmac
 import hashlib
+import json
 import mimetypes
 import secrets
+import time
 import uuid
 import certifi
 import logging
@@ -17,7 +20,7 @@ import requests
 import httpx
 import boto3
 from botocore.config import Config
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Query
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Query, BackgroundTasks
 from fastapi.responses import Response
 from fastapi.security import OAuth2PasswordBearer
 from fastapi.concurrency import run_in_threadpool
@@ -90,28 +93,312 @@ if R2_CONFIGURED:
 APP_NAME = "krishi-yanter"
 LOCAL_STORAGE_DIR = ROOT_DIR / "local_uploads"
 
-# ---- Push Notifications (Emergent managed relay) ----
+# ---- Push Notifications ---------------------------------------------------
+# Primary provider is Firebase Cloud Messaging (HTTP v1), using the same
+# Firebase project the Android app is built against (frontend/google-services.json).
+# This is what makes a notification appear in the phone's tray even when the
+# app is closed or killed - an in-app bell entry alone cannot do that.
+#
+# Credentials: download a service-account key from
+#   Firebase Console -> Project settings -> Service accounts -> Generate new private key
+# then set ONE of:
+#   FCM_SERVICE_ACCOUNT_JSON = <the whole JSON on one line>
+#   FCM_PROJECT_ID + FCM_CLIENT_EMAIL + FCM_PRIVATE_KEY
+# The legacy Emergent relay is still supported if EMERGENT_PUSH_KEY is a real key.
+FCM_PROJECT_ID = os.environ.get("FCM_PROJECT_ID", "krishi-yanter").strip()
+FCM_CLIENT_EMAIL = os.environ.get("FCM_CLIENT_EMAIL", "").strip()
+FCM_PRIVATE_KEY = os.environ.get("FCM_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+FCM_SERVICE_ACCOUNT_JSON = os.environ.get("FCM_SERVICE_ACCOUNT_JSON", "").strip()
+
+_fcm_creds: Optional[Dict[str, str]] = None
+if FCM_SERVICE_ACCOUNT_JSON:
+    try:
+        _info = json.loads(FCM_SERVICE_ACCOUNT_JSON)
+        _fcm_creds = {
+            "project_id": str(_info.get("project_id") or FCM_PROJECT_ID),
+            "client_email": _info["client_email"],
+            "private_key": _info["private_key"],
+        }
+    except Exception as e:  # pragma: no cover - config error path
+        logger.error(f"FCM_SERVICE_ACCOUNT_JSON is set but could not be parsed: {e}")
+elif FCM_CLIENT_EMAIL and FCM_PRIVATE_KEY:
+    _fcm_creds = {
+        "project_id": FCM_PROJECT_ID,
+        "client_email": FCM_CLIENT_EMAIL,
+        "private_key": FCM_PRIVATE_KEY,
+    }
+
+FCM_CONFIGURED = _fcm_creds is not None
+
 PUSH_BASE_URL = "https://integrations.emergentagent.com"
 PUSH_KEY = os.environ.get("EMERGENT_PUSH_KEY", "placeholder")
+EMERGENT_PUSH_CONFIGURED = PUSH_KEY not in ("", "placeholder")
+
+PUSH_CONFIGURED = FCM_CONFIGURED or EMERGENT_PUSH_CONFIGURED
+PUSH_PROVIDER = "fcm" if FCM_CONFIGURED else ("emergent" if EMERGENT_PUSH_CONFIGURED else "none")
+
+# Android notification channel the app creates in app/_layout.tsx. Sending on a
+# named channel is what makes the tray notification use our sound/importance.
+ANDROID_CHANNEL_ID = "default"
+
+_fcm_http = httpx.AsyncClient(timeout=20.0)
 _push_client = httpx.AsyncClient(
     base_url=PUSH_BASE_URL,
     headers={"X-Push-Key": PUSH_KEY},
     timeout=10.0,
 )
 
+# ---- Translation (for bilingual broadcasts) ------------------------------
+# Preferred: Google Cloud Translation v2 with GOOGLE_TRANSLATE_API_KEY.
+# Fallback: Google's public endpoint (no key). The admin can always edit the
+# Hindi by hand, so a failed translation is never a dead end.
+GOOGLE_TRANSLATE_API_KEY = os.environ.get("GOOGLE_TRANSLATE_API_KEY", "").strip()
+_translate_http = httpx.AsyncClient(timeout=12.0)
+
+
+def norm_lang(value: Optional[str]) -> str:
+    """Collapse anything into the two languages the app ships ('en' | 'hi')."""
+    v = (value or "").strip().lower()
+    return "hi" if v.startswith("hi") or v.startswith("हि") else "en"
+
+
+async def translate_text(text: str, target: str = "hi") -> Dict[str, str]:
+    """Translate English text to `target`. Returns {text, provider}."""
+    text = (text or "").strip()
+    if not text:
+        return {"text": "", "provider": "none"}
+    target = target if target in ("en", "hi") else "hi"
+
+    if GOOGLE_TRANSLATE_API_KEY:
+        try:
+            resp = await _translate_http.post(
+                "https://translation.googleapis.com/language/translate/v2",
+                params={"key": GOOGLE_TRANSLATE_API_KEY},
+                json={"q": text, "source": "en", "target": target, "format": "text"},
+            )
+            if resp.status_code == 200:
+                tr = (resp.json().get("data", {}).get("translations") or [{}])[0].get("translatedText")
+                if tr:
+                    return {"text": tr, "provider": "google-cloud"}
+            else:
+                logger.warning(f"Cloud Translation rejected ({resp.status_code}): {resp.text[:200]}")
+        except Exception as e:
+            logger.warning(f"Cloud Translation error: {e}")
+
+    try:
+        resp = await _translate_http.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "en", "tl": target, "dt": "t", "q": text},
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            parts = data[0] if isinstance(data, list) and data else []
+            out = "".join(p[0] for p in parts if isinstance(p, list) and p and p[0])
+            if out.strip():
+                return {"text": out.strip(), "provider": "google-public"}
+    except Exception as e:
+        logger.warning(f"public translation error: {e}")
+
+    raise HTTPException(502, "Translation service unavailable")
+
+_fcm_access: Optional[str] = None
+_fcm_access_exp: float = 0.0
+
+
+async def _fcm_access_token() -> str:
+    """OAuth2 access token for FCM v1, minted from the service-account key."""
+    global _fcm_access, _fcm_access_exp
+    if _fcm_access and time.time() < _fcm_access_exp - 90:
+        return _fcm_access
+    if not _fcm_creds:
+        raise RuntimeError("FCM credentials are not configured")
+    now = int(time.time())
+    assertion = jwt.encode(
+        {
+            "iss": _fcm_creds["client_email"],
+            "scope": "https://www.googleapis.com/auth/firebase.messaging",
+            "aud": "https://oauth2.googleapis.com/token",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        _fcm_creds["private_key"],
+        algorithm="RS256",
+    )
+    resp = await _fcm_http.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": assertion,
+        },
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"FCM auth failed ({resp.status_code}): {resp.text[:300]}")
+    data = resp.json()
+    _fcm_access = data["access_token"]
+    _fcm_access_exp = time.time() + int(data.get("expires_in", 3600))
+    return _fcm_access
+
+
+async def _fcm_send_one(token: str, title: str, body: str,
+                        data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Send one notification to one device. Returns {ok, dead?, error?}."""
+    access = await _fcm_access_token()
+    message: Dict[str, Any] = {
+        "message": {
+            "token": token,
+            # The `notification` block is what the OS displays by itself when the
+            # app is backgrounded or killed. A data-only message would not show.
+            "notification": {"title": title, "body": body},
+            "android": {
+                "priority": "HIGH",
+                "notification": {
+                    "channel_id": ANDROID_CHANNEL_ID,
+                    "sound": "default",
+                    "color": "#2A6F41",
+                    "default_vibrate_timings": True,
+                },
+            },
+            "apns": {"payload": {"aps": {"sound": "default"}}},
+        }
+    }
+    if data:
+        # FCM data values must all be strings.
+        message["message"]["data"] = {k: str(v) for k, v in data.items() if v is not None}
+
+    resp = await _fcm_http.post(
+        f"https://fcm.googleapis.com/v1/projects/{_fcm_creds['project_id']}/messages:send",
+        json=message,
+        headers={"Authorization": f"Bearer {access}"},
+    )
+    if resp.status_code == 200:
+        return {"ok": True}
+
+    try:
+        err = resp.json().get("error", {})
+    except Exception:
+        err = {}
+    details = err.get("details") or []
+    error_code = None
+    for d in details:
+        if isinstance(d, dict) and d.get("errorCode"):
+            error_code = d["errorCode"]
+            break
+    state = err.get("status")
+    # A token that FCM no longer recognises is dead - stop sending to it.
+    dead = state in ("NOT_FOUND", "UNREGISTERED") or error_code == "UNREGISTERED"
+    return {
+        "ok": False,
+        "dead": dead,
+        "status": resp.status_code,
+        "error": err.get("message") or resp.text[:200],
+    }
+
+
+async def _fcm_send_many(tokens: List[str], title: str, body: str,
+                         data: Optional[Dict[str, Any]] = None,
+                         concurrency: int = 12) -> Dict[str, Any]:
+    """Fan out to many devices with bounded concurrency."""
+    if not tokens:
+        return {"sent": 0, "failed": 0, "dead": []}
+    sem = asyncio.Semaphore(concurrency)
+    sent = 0
+    failed = 0
+    dead: List[str] = []
+    lock = asyncio.Lock()
+
+    async def one(tok: str) -> None:
+        nonlocal sent, failed
+        async with sem:
+            try:
+                res = await _fcm_send_one(tok, title, body, data)
+            except Exception as e:
+                async with lock:
+                    failed += 1
+                logger.warning(f"FCM send error: {e}")
+                return
+            async with lock:
+                if res.get("ok"):
+                    sent += 1
+                else:
+                    failed += 1
+                    if res.get("dead"):
+                        dead.append(tok)
+                    logger.warning(
+                        f"FCM rejected token …{tok[-8:]}: {res.get('status')} {res.get('error')}"
+                    )
+
+    await asyncio.gather(*(one(t) for t in tokens))
+    return {"sent": sent, "failed": failed, "dead": dead}
+
+
+async def _tokens_for_users(user_ids: List[str]) -> List[str]:
+    if not user_ids:
+        return []
+    rows = await db.push_tokens.find(
+        {"user_id": {"$in": user_ids}, "active": True}, {"_id": 0, "device_token": 1}
+    ).to_list(20000)
+    return [r["device_token"] for r in rows if r.get("device_token")]
+
+
+async def _all_active_tokens() -> List[Dict[str, str]]:
+    """Every live device token, excluding banned accounts."""
+    banned = set()
+    async for u in db.users.find({"is_banned": True}, {"_id": 0, "user_id": 1}):
+        banned.add(u["user_id"])
+    out: List[Dict[str, str]] = []
+    async for d in db.push_tokens.find(
+        {"active": True}, {"_id": 0, "user_id": 1, "device_token": 1, "platform": 1, "lang": 1}
+    ):
+        if d.get("user_id") not in banned and d.get("device_token"):
+            out.append(d)
+    return out
+
+
+async def _deactivate_tokens(tokens: List[str]) -> None:
+    if not tokens:
+        return
+    await db.push_tokens.update_many(
+        {"device_token": {"$in": tokens}},
+        {"$set": {"active": False, "deactivated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+
 
 async def send_push(recipients: List[str], data: Dict[str, Any], idempotency_key: Optional[str] = None) -> None:
-    """Relay a push notification to the Emergent managed push service."""
-    recipients = [r for r in (recipients or []) if r][:100]
+    """Deliver a push to the devices belonging to `recipients` (user ids).
+
+    Used by every existing notification (contact requests, chat messages,
+    request accepted/declined). Silently no-ops when no provider is configured,
+    so callers keep working.
+    """
+    recipients = [r for r in (recipients or []) if r][:5000]
     if not recipients:
         return
-    if "title" not in data or "message" not in data:
+    title = data.get("title")
+    message = data.get("message")
+    if not title or not message:
         raise ValueError("push data must include title and message")
-    payload: Dict[str, Any] = {"recipients": recipients, "data": data}
-    if idempotency_key:
-        payload["$idempotency_key"] = idempotency_key
-    resp = await _push_client.post("/api/v1/push/trigger", json=payload)
-    resp.raise_for_status()
+    extra = {k: v for k, v in data.items() if k not in ("title", "message")}
+
+    if FCM_CONFIGURED:
+        tokens = await _tokens_for_users(recipients)
+        if not tokens:
+            logger.info(f"push skipped: {len(recipients)} recipient(s) have no registered device")
+            return
+        res = await _fcm_send_many(tokens, str(title), str(message), extra)
+        if res["dead"]:
+            await _deactivate_tokens(res["dead"])
+        return
+
+    if EMERGENT_PUSH_CONFIGURED:
+        for i in range(0, len(recipients), 100):
+            payload: Dict[str, Any] = {"recipients": recipients[i:i + 100], "data": data}
+            if idempotency_key:
+                payload["$idempotency_key"] = f"{idempotency_key}:{i}"
+            resp = await _push_client.post("/api/v1/push/trigger", json=payload)
+            resp.raise_for_status()
+        return
+
+    logger.info("push skipped: no push provider configured (set FCM_* or EMERGENT_PUSH_KEY)")
 
 
 async def create_notification(
@@ -301,6 +588,9 @@ class LoginIn(BaseModel):
 class ResendIn(BaseModel):
     email: EmailStr
 
+class LanguageIn(BaseModel):
+    lang: str = Field(pattern="^(en|hi)$")
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -397,6 +687,10 @@ async def startup():
     await db.contact_requests.create_index("buyer_id")
     await db.contact_requests.create_index([("listing_id", 1), ("buyer_id", 1)])
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
+    await db.push_tokens.create_index("device_token", unique=True)
+    await db.push_tokens.create_index("user_id")
+    await db.broadcasts.create_index("broadcast_id", unique=True)
+    await db.broadcasts.create_index([("created_at", -1)])
 
     for c in DEFAULT_CATEGORIES:
         # schema_type is always synced so existing categories pick up their dedicated forms
@@ -462,6 +756,8 @@ async def health():
         "email_configured": EMAIL_CONFIGURED,
         "storage_configured": True,
         "storage_mode": "r2" if r2_client else "local",
+        "push_configured": PUSH_CONFIGURED,
+        "push_provider": PUSH_PROVIDER,
     }
 
 
@@ -470,20 +766,67 @@ class RegisterPushBody(BaseModel):
     user_id: str
     platform: str
     device_token: str
+    # App language of this device, so a broadcast can be sent in the right one.
+    lang: Optional[str] = None
 
 
 @api.post("/register-push", status_code=201)
 async def register_push(body: RegisterPushBody, user=Depends(current_user)):
-    try:
-        resp = await _push_client.post(
-            "/api/v1/push/users/register",
-            json={"user_id": user["user_id"], "platform": body.platform, "device_token": body.device_token},
-        )
-        resp.raise_for_status()
-    except Exception as e:
-        logger.warning(f"register-push failed (non-blocking): {e}")
-        return {"status": "skipped"}
-    return {"status": "registered"}
+    """Store this device's FCM token against the signed-in user.
+
+    Tokens are kept in Mongo so we can address the device directly (FCM v1),
+    which is what lets notifications arrive when the app is closed. A token is
+    unique per device: if somebody else logs in on the same phone, the token
+    simply moves to that account instead of duplicating.
+    """
+    token = (body.device_token or "").strip()
+    if not token:
+        raise HTTPException(400, "Invalid device token")
+    lang = norm_lang(body.lang)
+    now = datetime.now(timezone.utc).isoformat()
+    await db.push_tokens.update_one(
+        {"device_token": token},
+        {
+            "$set": {
+                "user_id": user["user_id"],
+                "platform": body.platform,
+                "active": True,
+                "lang": lang,
+                "updated_at": now,
+            },
+            "$setOnInsert": {"created_at": now},
+        },
+        upsert=True,
+    )
+    # Remember the preference on the account too - the in-app notification copy
+    # is written per user, and this is what tells us which language to use.
+    await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"lang": lang}})
+
+    # Keep mirroring to the Emergent relay if that (legacy) provider is in use.
+    if EMERGENT_PUSH_CONFIGURED and not FCM_CONFIGURED:
+        try:
+            resp = await _push_client.post(
+                "/api/v1/push/users/register",
+                json={"user_id": user["user_id"], "platform": body.platform, "device_token": token},
+            )
+            resp.raise_for_status()
+        except Exception as e:
+            logger.warning(f"emergent register-push failed (non-blocking): {e}")
+
+    return {"status": "registered", "provider": PUSH_PROVIDER}
+
+
+@api.delete("/register-push")
+async def unregister_push(body: RegisterPushBody, user=Depends(current_user)):
+    """Drop a device token (called on logout if the app wants to stop alerts)."""
+    token = (body.device_token or "").strip()
+    if not token:
+        raise HTTPException(400, "Invalid device token")
+    await db.push_tokens.update_one(
+        {"device_token": token, "user_id": user["user_id"]},
+        {"$set": {"active": False, "deactivated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"status": "unregistered"}
 
 
 # ---- Auth ----
@@ -592,6 +935,13 @@ async def login(body: LoginIn):
 @api.get("/auth/me")
 async def me(user=Depends(current_user)):
     return user
+
+
+@api.post("/auth/language")
+async def set_language(body: LanguageIn, user=Depends(current_user)):
+    """Remember which language this user reads, so broadcasts can be sent in it."""
+    await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"lang": body.lang}})
+    return {"lang": body.lang}
 
 
 @api.post("/auth/refresh", response_model=Token)
@@ -1333,6 +1683,219 @@ async def admin_get_thread(thread_id: str, _=Depends(admin_only)):
 async def admin_thread_messages(thread_id: str, _=Depends(admin_only)):
     msgs = await db.messages.find({"thread_id": thread_id}, {"_id": 0}).sort("created_at", 1).to_list(1000)
     return msgs
+
+
+# ---- Admin: broadcast notifications ---------------------------------------
+class BroadcastIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    message: str = Field(min_length=1, max_length=600)
+    # Optional Hindi versions. Hindi users get these; English users get the above.
+    title_hi: Optional[str] = Field(default=None, max_length=120)
+    message_hi: Optional[str] = Field(default=None, max_length=600)
+    deeplink: Optional[str] = None
+    also_in_app: bool = True
+
+
+class TranslateIn(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    to: str = "hi"
+
+
+async def _bulk_in_app_notifications(title: str, body: str, deeplink: Optional[str],
+                                     title_hi: Optional[str] = None,
+                                     message_hi: Optional[str] = None) -> int:
+    """Write the same notification into every active user's in-app bell,
+    in the language that user reads."""
+    now = datetime.now(timezone.utc).isoformat()
+    data = {"action_url": deeplink} if deeplink else {}
+    batch: List[dict] = []
+    total = 0
+    async for u in db.users.find(
+        {"is_banned": {"$ne": True}}, {"_id": 0, "user_id": 1, "lang": 1}
+    ):
+        use_hi = u.get("lang") == "hi" and (message_hi or title_hi)
+        batch.append({
+            "notif_id": str(uuid.uuid4()),
+            "user_id": u["user_id"],
+            "type": "broadcast",
+            "title": (title_hi or title) if use_hi else title,
+            "body": (message_hi or body) if use_hi else body,
+            "data": data,
+            "read": False,
+            "created_at": now,
+        })
+        if len(batch) >= 1000:
+            await db.notifications.insert_many(batch)
+            total += len(batch)
+            batch = []
+    if batch:
+        await db.notifications.insert_many(batch)
+        total += len(batch)
+    return total
+
+
+async def _run_broadcast(broadcast_id: str) -> None:
+    """Background worker: fan the message out, then record the outcome."""
+    b = await db.broadcasts.find_one({"broadcast_id": broadcast_id})
+    if not b:
+        return
+    title, message = b["title"], b["message"]
+    title_hi, message_hi = b.get("title_hi") or "", b.get("message_hi") or ""
+    extra = {"deeplink": b["deeplink"]} if b.get("deeplink") else None
+    sent = failed = 0
+    status = "sent"
+    try:
+        if b.get("also_in_app"):
+            try:
+                await _bulk_in_app_notifications(title, message, b.get("deeplink"), title_hi, message_hi)
+            except Exception as e:
+                logger.warning(f"broadcast {broadcast_id}: in-app insert failed: {e}")
+
+        if FCM_CONFIGURED:
+            devices = await _all_active_tokens()
+            # Two audiences: users reading Hindi, and everyone else.
+            groups = {
+                "hi": [(d["device_token"], title_hi or title, message_hi or message)
+                       for d in devices if norm_lang(d.get("lang")) == "hi"],
+                "en": [(d["device_token"], title, message)
+                       for d in devices if norm_lang(d.get("lang")) != "hi"],
+            }
+            for _lang, entries in groups.items():
+                for i in range(0, len(entries), 400):
+                    chunk = entries[i:i + 400]
+                    tokens = [c[0] for c in chunk]
+                    g_title, g_body = chunk[0][1], chunk[0][2]
+                    res = await _fcm_send_many(tokens, g_title, g_body, extra)
+                    sent += res["sent"]
+                    failed += res["failed"]
+                    if res["dead"]:
+                        await _deactivate_tokens(res["dead"])
+                    await db.broadcasts.update_one(
+                        {"broadcast_id": broadcast_id}, {"$set": {"sent": sent, "failed": failed}}
+                    )
+        elif EMERGENT_PUSH_CONFIGURED:
+            user_ids = [u["user_id"] async for u in db.users.find({"is_banned": {"$ne": True}}, {"_id": 0, "user_id": 1})]
+            for i in range(0, len(user_ids), 100):
+                resp = await _push_client.post(
+                    "/api/v1/push/trigger",
+                    json={"recipients": user_ids[i:i + 100], "data": {"title": title, "message": message}},
+                )
+                resp.raise_for_status()
+                sent += len(user_ids[i:i + 100])
+        else:
+            raise RuntimeError("no push provider configured")
+
+        status = "sent" if failed == 0 else "partial"
+    except Exception as e:
+        logger.error(f"broadcast {broadcast_id} failed: {e}")
+        status = "failed"
+    finally:
+        await db.broadcasts.update_one(
+            {"broadcast_id": broadcast_id},
+            {
+                "$set": {
+                    "status": status,
+                    "sent": sent,
+                    "failed": failed,
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                }
+            },
+        )
+
+
+@api.get("/admin/push-status")
+async def admin_push_status(_=Depends(admin_only)):
+    """What the dashboard needs to know before offering a broadcast."""
+    devices = await db.push_tokens.count_documents({"active": True})
+    devices_hi = await db.push_tokens.count_documents({"active": True, "lang": "hi"})
+    devices_en = await db.push_tokens.count_documents({"active": True, "lang": {"$ne": "hi"}})
+    users = await db.users.count_documents({"is_banned": {"$ne": True}})
+    return {
+        "configured": PUSH_CONFIGURED,
+        "provider": PUSH_PROVIDER,
+        "devices": devices,
+        "devices_hi": devices_hi,
+        "devices_en": devices_en,
+        "users": users,
+        "translate_configured": bool(GOOGLE_TRANSLATE_API_KEY) or True,
+        "fcm_project": _fcm_creds["project_id"] if _fcm_creds else None,
+    }
+
+
+@api.post("/admin/translate")
+async def admin_translate(body: TranslateIn, _=Depends(admin_only)):
+    """Live English -> Hindi translation for the broadcast composer."""
+    return await translate_text(body.text, body.to)
+
+
+@api.post("/admin/broadcast/test")
+async def admin_broadcast_test(body: BroadcastIn, admin=Depends(admin_only)):
+    """Send only to the calling admin's own devices - safe way to verify setup."""
+    if not PUSH_CONFIGURED:
+        raise HTTPException(503, "Push is not configured on the server")
+    tokens = await _tokens_for_users([admin["user_id"]])
+    if not tokens:
+        raise HTTPException(
+            400,
+            "No registered device for this admin account. Open the app, allow notifications, then try again.",
+        )
+    extra = {"deeplink": body.deeplink} if body.deeplink else None
+    # Send the test in the language this admin reads.
+    if norm_lang(admin.get("lang")) == "hi" and (body.message_hi or body.title_hi):
+        t_title = body.title_hi or body.title
+        t_body = body.message_hi or body.message
+    else:
+        t_title = body.title
+        t_body = body.message
+    if FCM_CONFIGURED:
+        res = await _fcm_send_many(tokens, t_title, t_body, extra)
+        if res["dead"]:
+            await _deactivate_tokens(res["dead"])
+        if res["sent"] == 0:
+            raise HTTPException(502, f"FCM rejected the message for {res['failed']} device(s)")
+        return {"status": "sent", "devices": res["sent"]}
+    await send_push([admin["user_id"]], {"title": t_title, "message": t_body, **(extra or {})})
+    return {"status": "sent", "devices": len(tokens)}
+
+
+@api.post("/admin/broadcast", status_code=201)
+async def admin_broadcast(body: BroadcastIn, background: BackgroundTasks, admin=Depends(admin_only)):
+    """Queue a message to every non-banned user's devices."""
+    if not PUSH_CONFIGURED:
+        raise HTTPException(
+            503,
+            "Push is not configured. Set FCM_SERVICE_ACCOUNT_JSON on the server to enable notifications.",
+        )
+    devices = await _all_active_tokens()
+    if not devices:
+        raise HTTPException(400, "No devices registered yet - nobody would receive this.")
+
+    now = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "broadcast_id": str(uuid.uuid4()),
+        "title": body.title.strip(),
+        "message": body.message.strip(),
+        "title_hi": (body.title_hi or "").strip() or None,
+        "message_hi": (body.message_hi or "").strip() or None,
+        "deeplink": body.deeplink,
+        "also_in_app": body.also_in_app,
+        "created_by": admin["user_id"],
+        "created_by_email": admin.get("email"),
+        "created_at": now,
+        "status": "sending",
+        "total_devices": len(devices),
+        "sent": 0,
+        "failed": 0,
+    }
+    await db.broadcasts.insert_one(doc)
+    doc.pop("_id", None)
+    background.add_task(_run_broadcast, doc["broadcast_id"])
+    return doc
+
+
+@api.get("/admin/broadcasts")
+async def admin_broadcasts(_=Depends(admin_only)):
+    return await db.broadcasts.find({}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(50)
 
 
 app.include_router(api)
