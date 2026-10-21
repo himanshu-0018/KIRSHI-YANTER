@@ -49,6 +49,9 @@ export default function LoginScreen() {
         <Pressable testID="goto-signup-btn" onPress={() => router.push("/signup")} style={{ marginTop: spacing.lg, alignItems: "center" }}>
           <Text style={styles.link}>{t("new_here")} <Text style={{ color: colors.brandPrimary, fontWeight: "700" }}>{t("signup")}</Text></Text>
         </Pressable>
+        <Pressable testID="goto-phone-login" onPress={() => router.replace("/phone-login")} style={{ marginTop: spacing.md, alignItems: "center", paddingVertical: spacing.sm }}>
+          <Text style={{ color: colors.brandPrimary, fontWeight: "700", fontSize: 14 }}>{t("use_phone_instead")}</Text>
+        </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
   );
