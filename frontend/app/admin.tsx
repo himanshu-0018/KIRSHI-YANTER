@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, FlatList, ActivityIndicator, KeyboardAvoidingView, Platform, Image, Switch } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -13,8 +13,9 @@ import { useToast } from "@/src/toast";
 import { useConfirm } from "@/src/confirm";
 import { colors, spacing, radius } from "@/src/theme";
 import { EXTRA_SCHEMA_TYPES } from "@/src/schemas";
+import { translateApiError } from "@/src/errors";
 
-type Tab = "categories" | "users" | "listings" | "deals" | "chats" | "settings";
+type Tab = "categories" | "users" | "listings" | "deals" | "chats" | "notify" | "settings";
 
 export default function AdminScreen() {
   const insets = useSafeAreaInsets();
@@ -50,6 +51,7 @@ export default function AdminScreen() {
             { k: "listings", label: t("all_listings"), icon: "format-list-bulleted" },
             { k: "deals", label: t("all_deals"), icon: "handshake" },
             { k: "chats", label: t("all_chats"), icon: "forum" },
+            { k: "notify", label: t("notify_users"), icon: "bullhorn" },
             { k: "settings", label: t("settings"), icon: "cog" },
           ] as const).map((s) => (
             <Pressable
@@ -70,6 +72,7 @@ export default function AdminScreen() {
       {tab === "listings" && <AllListingsTab />}
       {tab === "deals" && <DealsTab />}
       {tab === "chats" && <ChatsTab />}
+      {tab === "notify" && <NotifyTab />}
       {tab === "settings" && <SettingsTab />}
     </View>
   );
@@ -407,6 +410,299 @@ function ChatsTab() {
   );
 }
 
+/* ---------------------------------------------------------------------------
+ * Notify tab - compose one message and push it to every user's phone.
+ * The backend delivers via Firebase Cloud Messaging, so the notification shows
+ * in the device tray even when the app is closed (not just inside the app).
+ * ------------------------------------------------------------------------- */
+function NotifyTab() {
+  const insets = useSafeAreaInsets();
+  const { t } = useLang();
+  const toast = useToast();
+  const { confirm } = useConfirm();
+
+  const statusQ = useQuery({ queryKey: ["admin-push-status"], queryFn: api.adminPushStatus, refetchInterval: 20000 });
+  const histQ = useQuery({ queryKey: ["admin-broadcasts"], queryFn: api.adminBroadcasts, refetchInterval: 5000 });
+
+  const [title, setTitle] = useState("Krishi Yanter");
+  const [message, setMessage] = useState("");
+  const [titleHi, setTitleHi] = useState("");
+  const [messageHi, setMessageHi] = useState("");
+  const [hiEdited, setHiEdited] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [transErr, setTransErr] = useState("");
+  const [busy, setBusy] = useState<"test" | "send" | null>(null);
+
+  const hiEditedRef = useRef(false);
+  useEffect(() => { hiEditedRef.current = hiEdited; }, [hiEdited]);
+
+  const configured = statusQ.data?.configured === true;
+  const devices = statusQ.data?.devices ?? 0;
+  const devicesHi = statusQ.data?.devices_hi ?? 0;
+  const devicesEn = statusQ.data?.devices_en ?? 0;
+  const users = statusQ.data?.users ?? 0;
+  const canSend = configured && devices > 0 && message.trim().length > 0 && title.trim().length > 0 && !busy;
+
+  // Live English -> Hindi. Stops the moment the admin edits the Hindi by hand,
+  // so their wording is never overwritten.
+  useEffect(() => {
+    if (hiEdited) return;
+    const timer = setTimeout(async () => {
+      const en = message.trim();
+      if (!en) { setMessageHi(""); setTitleHi(""); setTransErr(""); return; }
+      setTranslating(true);
+      setTransErr("");
+      try {
+        const [m, h] = await Promise.all([
+          api.adminTranslate(en, "hi"),
+          title.trim() ? api.adminTranslate(title.trim(), "hi") : Promise.resolve({ text: "" }),
+        ]);
+        if (!hiEditedRef.current) {
+          setMessageHi(m.text);
+          setTitleHi(h.text || "");
+        }
+      } catch (e: any) {
+        setTransErr(translateApiError(e, t));
+      } finally {
+        setTranslating(false);
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [title, message, hiEdited, t]);
+
+  const payload = () => ({
+    title: title.trim(),
+    message: message.trim(),
+    title_hi: titleHi.trim() || undefined,
+    message_hi: messageHi.trim() || undefined,
+  });
+
+  const sendTest = async () => {
+    if (!message.trim()) { toast.show(t("enter_broadcast_message"), "error"); return; }
+    setBusy("test");
+    try {
+      const r = await api.adminBroadcastTest(payload());
+      toast.show(`${t("broadcast_test_sent")} · ${r.devices}`, "success");
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    } finally { setBusy(null); }
+  };
+
+  const sendAll = async () => {
+    if (!message.trim()) { toast.show(t("enter_broadcast_message"), "error"); return; }
+    const ok = await confirm({
+      title: t("confirm_broadcast_title"),
+      message: `${t("confirm_broadcast_msg")}\n\n${devices} ${t("devices_word")}`,
+      confirmLabel: t("send_now"),
+      cancelLabel: t("cancel"),
+    });
+    if (!ok) return;
+    setBusy("send");
+    try {
+      await api.adminBroadcast(payload());
+      histQ.refetch();
+      toast.show(t("broadcast_queued"), "success");
+      setMessage("");
+      setMessageHi("");
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    } finally { setBusy(null); }
+  };
+
+  const statusColor = (s: string) =>
+    s === "sent" ? colors.success : s === "failed" ? colors.error : colors.brandSecondary;
+
+  return (
+    <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
+      <ScrollView contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + 90 }} keyboardShouldPersistTaps="handled">
+
+        {/* delivery status */}
+        <View style={[styles.pushStatus, configured ? styles.pushOk : styles.pushWarn]}>
+          <MaterialDesignIcons
+            name={configured ? "check-circle-outline" : "alert-outline"}
+            size={20}
+            color={configured ? colors.success : colors.error}
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.pushTitle}>
+              {configured ? t("push_ready") : t("push_not_configured")}
+            </Text>
+            <Text style={styles.pushDesc}>
+              {configured
+                ? `${devices} ${t("devices_word")} · हिंदी ${devicesHi} · English ${devicesEn} · ${users} ${t("users_word")}`
+                : t("push_not_configured_desc")}
+            </Text>
+          </View>
+          {statusQ.isLoading && <ActivityIndicator color={colors.brandPrimary} />}
+        </View>
+
+        {/* ---------------- English composer ---------------- */}
+        <Text style={styles.secTitle}>{t("send_notification")}</Text>
+        <View style={styles.formCard}>
+          <Text style={styles.label}>{t("notif_title_label")}</Text>
+          <TextInput
+            testID="notif-title"
+            style={styles.input}
+            value={title}
+            onChangeText={setTitle}
+            maxLength={120}
+            placeholderTextColor={colors.muted}
+          />
+
+          <Text style={styles.label}>{t("notif_message_label")}</Text>
+          <TextInput
+            testID="notif-message"
+            style={[styles.input, styles.textarea]}
+            value={message}
+            onChangeText={setMessage}
+            multiline
+            maxLength={600}
+            textAlignVertical="top"
+            placeholder={t("notif_message_placeholder")}
+            placeholderTextColor={colors.muted}
+          />
+          <Text style={styles.charCount}>{message.length}/600</Text>
+
+          <Text style={styles.label}>{t("preview_english")}</Text>
+          <View style={styles.previewCard}>
+            <View style={styles.previewIcon}>
+              <MaterialDesignIcons name="tractor" size={18} color={colors.onBrandPrimary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.previewTitle} numberOfLines={1}>{title.trim() || "Krishi Yanter"}</Text>
+              <Text style={styles.previewMsg} numberOfLines={3}>
+                {message.trim() || t("notif_preview_empty")}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* ---------------- Hindi panel ---------------- */}
+        <View style={styles.hiCard}>
+          <View style={styles.hiHeader}>
+            <MaterialDesignIcons name="translate" size={16} color={colors.onBrandTertiary} />
+            <Text style={styles.hiTitle}>{t("hindi_version")}</Text>
+            {translating && <ActivityIndicator size="small" color={colors.brandPrimary} />}
+          </View>
+          <Text style={[styles.hiHint, hiEdited && styles.hiHintWarn]}>
+            {hiEdited ? t("hindi_edited_hint") : t("hindi_auto_hint")}
+          </Text>
+
+          <Text style={styles.label}>{t("notif_title_label")}</Text>
+          <TextInput
+            testID="notif-title-hi"
+            style={styles.input}
+            value={titleHi}
+            onChangeText={(v) => { setTitleHi(v); setHiEdited(true); }}
+            maxLength={120}
+            placeholder={t("hindi_placeholder")}
+            placeholderTextColor={colors.muted}
+          />
+
+          <Text style={styles.label}>{t("notif_message_label")}</Text>
+          <TextInput
+            testID="notif-message-hi"
+            style={[styles.input, styles.textarea]}
+            value={messageHi}
+            onChangeText={(v) => { setMessageHi(v); setHiEdited(true); }}
+            multiline
+            maxLength={600}
+            textAlignVertical="top"
+            placeholder={t("hindi_placeholder")}
+            placeholderTextColor={colors.muted}
+          />
+
+          {transErr ? <Text style={styles.hiErr}>{transErr}</Text> : null}
+
+          {hiEdited && (
+            <Pressable
+              testID="notif-retranslate"
+              style={styles.hiActions}
+              onPress={() => { setHiEdited(false); setTransErr(""); }}
+            >
+              <MaterialDesignIcons name="refresh" size={14} color={colors.brandPrimary} />
+              <Text style={styles.hiActionText}>{t("translate_again")}</Text>
+            </Pressable>
+          )}
+
+          <Text style={styles.label}>{t("preview_hindi")}</Text>
+          <View style={styles.previewCard}>
+            <View style={styles.previewIcon}>
+              <MaterialDesignIcons name="tractor" size={18} color={colors.onBrandPrimary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.previewTitle} numberOfLines={1}>
+                {titleHi.trim() || title.trim() || "Krishi Yanter"}
+              </Text>
+              <Text style={styles.previewMsg} numberOfLines={3}>
+                {messageHi.trim() || t("notif_preview_empty")}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* ---------------- actions ---------------- */}
+        <View style={styles.formCard}>
+          <Pressable
+            testID="notif-test-btn"
+            style={[styles.btnGhost, (!configured || busy) && { opacity: 0.5 }]}
+            onPress={sendTest}
+            disabled={!configured || !!busy}
+          >
+            {busy === "test"
+              ? <ActivityIndicator color={colors.brandPrimary} />
+              : <>
+                  <MaterialDesignIcons name="cellphone-message" size={18} color={colors.brandPrimary} />
+                  <Text style={styles.btnGhostText}>{t("send_test_to_me")}</Text>
+                </>}
+          </Pressable>
+
+          <Pressable
+            testID="notif-send-btn"
+            style={[styles.btn, styles.btnRow, !canSend && { opacity: 0.5 }]}
+            onPress={sendAll}
+            disabled={!canSend}
+          >
+            {busy === "send"
+              ? <ActivityIndicator color={colors.onBrandPrimary} />
+              : <>
+                  <MaterialDesignIcons name="send" size={18} color={colors.onBrandPrimary} />
+                  <Text style={styles.btnText}>{t("send_to_all")}</Text>
+                </>}
+          </Pressable>
+
+          {!configured && <Text style={styles.pushHelp}>{t("push_setup_help")}</Text>}
+        </View>
+
+        {/* ---------------- history ---------------- */}
+        <Text style={styles.secTitle}>{t("broadcast_history")}</Text>
+        {(histQ.data || []).length === 0 ? (
+          <Text style={styles.hint}>{t("no_broadcasts")}</Text>
+        ) : (
+          (histQ.data || []).map((b: any) => (
+            <View key={b.broadcast_id} style={styles.row} testID={`broadcast-${b.broadcast_id}`}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle} numberOfLines={1}>{b.title}</Text>
+                <Text style={styles.rowSub} numberOfLines={2}>{b.message}</Text>
+                {b.message_hi ? (
+                  <Text style={styles.rowSub} numberOfLines={2}>{b.message_hi}</Text>
+                ) : null}
+                <Text style={styles.rowSub}>
+                  {b.sent ?? 0}/{b.total_devices ?? 0} {t("delivered_word")}
+                  {b.failed ? ` · ${b.failed} ${t("failed_word")}` : ""}
+                </Text>
+              </View>
+              <View style={[styles.stBadge, { backgroundColor: statusColor(b.status) }]}>
+                <Text style={styles.stText}>{String(b.status).toUpperCase()}</Text>
+              </View>
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
 function SettingsTab() {
   const insets = useSafeAreaInsets();
   const qc = useQueryClient();
@@ -499,4 +795,31 @@ const styles = StyleSheet.create({
   stBadge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.sm },
   stText: { color: "#FFF", fontWeight: "800", fontSize: 10 },
   hint: { color: colors.muted, textAlign: "center", padding: spacing.xl },
+
+  // ---- Notify tab ----
+  pushStatus: { flexDirection: "row", alignItems: "center", gap: spacing.sm, borderWidth: 1, borderRadius: radius.md, padding: spacing.md },
+  pushOk: { backgroundColor: "#EAF4EC", borderColor: "#BFDCC6" },
+  pushWarn: { backgroundColor: "#FBEDE9", borderColor: "#F0C3B8" },
+  pushTitle: { fontSize: 14, fontWeight: "800", color: colors.onSurface },
+  pushDesc: { fontSize: 12, color: colors.muted, marginTop: 2, lineHeight: 17 },
+  pushHelp: { fontSize: 12, color: colors.muted, marginTop: spacing.sm, lineHeight: 18 },
+  textarea: { height: 110, paddingTop: 12 },
+  charCount: { fontSize: 11, color: colors.muted, textAlign: "right", marginTop: 4 },
+  previewCard: { flexDirection: "row", gap: spacing.sm, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, alignItems: "flex-start" },
+  previewIcon: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center" },
+  previewTitle: { fontSize: 13, fontWeight: "800", color: colors.onSurface },
+  previewMsg: { fontSize: 12, color: colors.muted, marginTop: 2, lineHeight: 17 },
+  btnRow: { flexDirection: "row", gap: 8, justifyContent: "center" },
+  btnGhost: { flexDirection: "row", gap: 8, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: colors.brandPrimary, backgroundColor: colors.surface, paddingVertical: 12, borderRadius: radius.md, marginTop: spacing.md },
+  btnGhostText: { color: colors.brandPrimary, fontWeight: "700", fontSize: 15 },
+
+  // ---- Hindi translation panel ----
+  hiCard: { backgroundColor: colors.brandTertiary, borderWidth: 1, borderColor: "#BFDCC6", borderRadius: radius.md, padding: spacing.md, marginTop: spacing.lg },
+  hiHeader: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 2 },
+  hiTitle: { fontSize: 13, fontWeight: "800", color: colors.onBrandTertiary, flex: 1 },
+  hiHint: { fontSize: 11, color: colors.onBrandTertiary, marginBottom: spacing.sm, lineHeight: 15 },
+  hiHintWarn: { color: colors.brandSecondary, fontWeight: "700" },
+  hiErr: { color: colors.error, fontSize: 11, marginTop: 4, lineHeight: 15 },
+  hiActions: { flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", marginTop: spacing.sm, paddingVertical: 6 },
+  hiActionText: { color: colors.brandPrimary, fontWeight: "700", fontSize: 12 },
 });
