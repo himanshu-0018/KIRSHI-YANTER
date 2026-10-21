@@ -22,6 +22,10 @@ const SERVER_ERROR_KEYS: { match: RegExp; key: StringKey }[] = [
   { match: /category key exists/i, key: "err_category_exists" },
   { match: /invalid or expired session|not authenticated|invalid token/i, key: "err_session" },
   { match: /fill all required/i, key: "fill_required" },
+  { match: /push is not configured/i, key: "err_push_not_configured" },
+  { match: /no devices registered/i, key: "err_no_devices" },
+  { match: /no registered device for this admin/i, key: "err_no_admin_device" },
+  { match: /fcm rejected/i, key: "err_push_failed" },
 ];
 
 /**
