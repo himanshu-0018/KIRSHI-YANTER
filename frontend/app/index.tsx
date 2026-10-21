@@ -18,7 +18,7 @@ export default function Index() {
         return;
       }
       if (user) router.replace("/(tabs)");
-      else router.replace("/login");
+      else router.replace("/phone-login");
     })();
   }, [loading, user, router]);
 
