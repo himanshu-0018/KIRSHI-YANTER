@@ -124,6 +124,10 @@ export const api = {
     request<any>("/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
   resendOtp: (email: string) => request("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email }) }),
   me: () => request("/auth/me", { auth: true }),
+  /** Tell the backend which language this user reads (used to pick the right
+   *  language for broadcast notifications). */
+  setLanguage: (lang: "en" | "hi") =>
+    request<{ lang: string }>("/auth/language", { method: "POST", body: JSON.stringify({ lang }), auth: true }),
   /** Silent re-issue of a long-lived token; used to keep sessions alive forever. */
   refreshSession: async () => {
     const d = await request<{ access_token: string; user: any }>("/auth/refresh", { method: "POST", auth: true });
@@ -190,7 +194,7 @@ export const api = {
   threadsUnread: () => request<{ count: number }>("/threads/unread/count", { auth: true }),
 
   // push notifications
-  registerPush: (body: { user_id: string; platform: string; device_token: string }) =>
+  registerPush: (body: { user_id: string; platform: string; device_token: string; lang?: "en" | "hi" }) =>
     request("/register-push", { method: "POST", body: JSON.stringify(body), auth: true }),
 
   // admin
@@ -204,6 +208,22 @@ export const api = {
   adminThreads: () => request<any[]>("/admin/threads", { auth: true }),
   adminThread: (id: string) => request<any>(`/admin/threads/${id}`, { auth: true }),
   adminThreadMessages: (id: string) => request<any[]>(`/admin/threads/${id}/messages`, { auth: true }),
+
+  // admin broadcast notifications
+  adminPushStatus: () =>
+    request<{
+      configured: boolean; provider: string; devices: number;
+      devices_hi: number; devices_en: number; users: number; fcm_project: string | null;
+    }>("/admin/push-status", { auth: true }),
+  adminTranslate: (text: string, to: "hi" | "en" = "hi") =>
+    request<{ text: string; provider: string }>("/admin/translate", {
+      method: "POST", body: JSON.stringify({ text, to }), auth: true,
+    }),
+  adminBroadcast: (body: { title: string; message: string; title_hi?: string; message_hi?: string; deeplink?: string; also_in_app?: boolean }) =>
+    request<any>("/admin/broadcast", { method: "POST", body: JSON.stringify(body), auth: true }),
+  adminBroadcastTest: (body: { title: string; message: string; title_hi?: string; message_hi?: string; deeplink?: string; also_in_app?: boolean }) =>
+    request<any>("/admin/broadcast/test", { method: "POST", body: JSON.stringify(body), auth: true }),
+  adminBroadcasts: () => request<any[]>("/admin/broadcasts", { auth: true }),
 
   // app settings (location visibility)
   getSettings: () => request<{ show_location: boolean }>("/settings"),
