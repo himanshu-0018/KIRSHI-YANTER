@@ -5,6 +5,7 @@ import hmac
 import hashlib
 import json
 import mimetypes
+import re
 import secrets
 import time
 import uuid
@@ -49,6 +50,31 @@ ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', 'admin@krishiyanter.com').lower()
 ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'Admin@KrishiYanter2026')
 ADMIN_NAME = os.environ.get('ADMIN_NAME', 'Krishi Yanter Admin')
 ADMIN_MOBILE = os.environ.get('ADMIN_MOBILE', '+919999999999')
+
+
+def norm_phone(value: Optional[str]) -> Optional[str]:
+    """Indian mobile number -> E.164 (+91XXXXXXXXXX).
+
+    Accepts the bare 10 digits ("9876543210") as well as "+91 98765 43210",
+    "09876543210" and "919876543210". Returns None when it is not a plausible
+    Indian mobile (must be 10 digits and start with 6-9).
+    """
+    if not value:
+        return None
+    digits = re.sub(r"\D", "", str(value))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) != 10 or digits[0] not in "6789":
+        return None
+    return "+91" + digits
+
+
+# Admin phone identity. Set ADMIN_MOBILE in Railway as the bare 10-digit number
+# (e.g. 9876543210) - +91 is added here. Change the variable and the admin
+# account follows on the next restart; nothing else to edit.
+ADMIN_PHONE = norm_phone(os.environ.get('ADMIN_MOBILE', ''))
 
 # ---- Email Config (Google HTTPS Webhook / Brevo fallback) ----
 GMAIL_WEBHOOK_URL = os.environ.get('GMAIL_WEBHOOK_URL', '').strip()
@@ -129,6 +155,33 @@ elif FCM_CLIENT_EMAIL and FCM_PRIVATE_KEY:
     }
 
 FCM_CONFIGURED = _fcm_creds is not None
+
+# ---- Firebase Admin (verifies the phone sign-in token issued by the app) ----
+try:
+    import firebase_admin
+    from firebase_admin import auth as fb_auth, credentials as fb_credentials
+except Exception:  # pragma: no cover - optional dependency
+    firebase_admin = None
+    fb_auth = None
+    fb_credentials = None
+
+FIREBASE_ADMIN_READY = False
+if _fcm_creds and firebase_admin:
+    try:
+        try:
+            firebase_admin.get_app()
+            FIREBASE_ADMIN_READY = True
+        except ValueError:
+            firebase_admin.initialize_app(fb_credentials.Certificate({
+                "type": "service_account",
+                "project_id": _fcm_creds["project_id"],
+                "private_key": _fcm_creds["private_key"],
+                "client_email": _fcm_creds["client_email"],
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }))
+            FIREBASE_ADMIN_READY = True
+    except Exception as e:  # pragma: no cover
+        logger.error(f"Firebase Admin init failed (phone sign-in disabled): {e}")
 
 PUSH_BASE_URL = "https://integrations.emergentagent.com"
 PUSH_KEY = os.environ.get("EMERGENT_PUSH_KEY", "placeholder")
@@ -591,6 +644,11 @@ class ResendIn(BaseModel):
 class LanguageIn(BaseModel):
     lang: str = Field(pattern="^(en|hi)$")
 
+class FirebaseLoginIn(BaseModel):
+    """Phone sign-in: the app proves ownership with Firebase, we issue the session."""
+    id_token: str = Field(min_length=20)
+    name: Optional[str] = Field(default=None, max_length=100)
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -701,47 +759,102 @@ async def startup():
             upsert=True,
         )
 
-    existing = await db.users.find_one({"email": ADMIN_EMAIL})
-    if not existing:
+    # ---- Normalise existing mobile numbers (required before phone sign-in) ----
+    # Older accounts stored numbers as "+91 98765 43210", "09876543210", etc.
+    # Phone login looks up the E.164 form, so convert them in place. If two
+    # accounts would collapse onto the same number we leave both alone and log it.
+    fixed = collisions = 0
+    async for u in db.users.find(
+        {"mobile": {"$exists": True, "$ne": None}}, {"_id": 0, "user_id": 1, "mobile": 1}
+    ):
+        current = u.get("mobile")
+        normalised = norm_phone(current)
+        if not normalised or normalised == current:
+            continue
+        clash = await db.users.find_one(
+            {"mobile": normalised, "user_id": {"$ne": u["user_id"]}}, {"_id": 0, "user_id": 1}
+        )
+        if clash:
+            collisions += 1
+            logger.warning(f"mobile normalisation skipped (already taken): {current} -> {normalised}")
+            continue
+        await db.users.update_one({"user_id": u["user_id"]}, {"$set": {"mobile": normalised}})
+        fixed += 1
+    if fixed:
+        logger.info(f"mobile normalisation: {fixed} account(s) converted to E.164 (+91…)")
+
+    # ---- Admin identity: phone (primary) + email (fallback) ----
+    PLACEHOLDER_PHONE = "+919999999999"
+    email_user = await db.users.find_one({"email": ADMIN_EMAIL}) if ADMIN_EMAIL else None
+    phone_user = await db.users.find_one({"mobile": ADMIN_PHONE}) if ADMIN_PHONE else None
+
+    if email_user and phone_user and email_user["user_id"] != phone_user["user_id"]:
+        logger.warning(
+            f"Admin email ({ADMIN_EMAIL}) and admin mobile ({ADMIN_PHONE}) belong to "
+            "different accounts. Both are admins; the admin dashboard works with either."
+        )
+
+    # Promote both identities when possible: the phone account is the primary
+    # admin and the email account is kept as the fallback (Option A).
+    async def _make_admin(doc: dict, extra: Optional[Dict[str, Any]] = None) -> bool:
+        updates: Dict[str, Any] = dict(extra or {})
+        if doc.get("role") != "admin":
+            updates["role"] = "admin"
+        if not updates:
+            return False
+        await db.users.update_one({"user_id": doc["user_id"]}, {"$set": updates})
+        logger.info(
+            f"Admin account updated ({doc.get('email') or doc.get('mobile')}): "
+            f"{', '.join(sorted(updates))}"
+        )
+        return True
+
+    changed = False
+    if phone_user:
+        changed |= await _make_admin(phone_user)
+    if email_user and (not phone_user or email_user["user_id"] != phone_user["user_id"]):
+        # No account owns the configured phone yet? Attach it to the email admin,
+        # so phone login and email login resolve to the same account.
+        extra = {"mobile": ADMIN_PHONE} if (ADMIN_PHONE and not phone_user) else None
+        changed |= await _make_admin(email_user, extra)
+
+    if not phone_user and not email_user:
+        seeded_phone = ADMIN_PHONE or ADMIN_MOBILE
+        seeded_email = ADMIN_EMAIL or (
+            f"{ADMIN_PHONE[3:]}@phone.krishiyanter.app" if ADMIN_PHONE else "admin@krishiyanter.com"
+        )
         await db.users.insert_one({
             "user_id": str(uuid.uuid4()),
             "name": ADMIN_NAME,
-            "mobile": ADMIN_MOBILE,
-            "email": ADMIN_EMAIL,
+            "mobile": seeded_phone,
+            "email": seeded_email,
             "password_hash": hash_password(ADMIN_PASSWORD),
             "email_verified": True,
             "role": "admin",
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
-        logger.info(f"Seeded admin: {ADMIN_EMAIL}")
-    elif existing.get("role") != "admin" and existing.get("email_verified"):
-        # The account already exists (e.g. you signed up normally before setting
-        # ADMIN_EMAIL) but never received the role. Promote it, so pointing
-        # ADMIN_EMAIL at an address just works instead of silently leaving you
-        # without the Admin Dashboard. Only VERIFIED accounts qualify, so an
-        # unverified signup can never claim admin access this way.
-        await db.users.update_one({"email": ADMIN_EMAIL}, {"$set": {"role": "admin"}})
-        logger.info(f"Promoted existing account to admin via ADMIN_EMAIL: {ADMIN_EMAIL}")
-    elif existing.get("role") == "admin":
-        logger.info(f"Admin account already active: {ADMIN_EMAIL}")
-    else:
-        logger.warning(
-            f"ADMIN_EMAIL {ADMIN_EMAIL} exists but is not email-verified yet — "
-            "verify that address in the app to activate admin access."
+        changed = True
+        logger.info(f"Seeded admin: {seeded_email} / {seeded_phone}")
+    elif not changed:
+        logger.info(
+            f"Admin account already active: "
+            f"{(phone_user or {}).get('email') or ADMIN_PHONE or ADMIN_EMAIL}"
         )
 
-    # Warn about privileged accounts left behind when the admin email is moved,
-    # so an old seeded admin doesn't linger unnoticed.
     stale_admins = await db.users.find(
-        {"role": "admin", "email": {"$ne": ADMIN_EMAIL}}, {"_id": 0, "email": 1}
+        {"role": "admin", "email": {"$nin": [ADMIN_EMAIL]}}, {"_id": 0, "email": 1, "mobile": 1}
     ).to_list(20)
-    if stale_admins:
+    others = [a for a in stale_admins if norm_phone(a.get("mobile")) != ADMIN_PHONE]
+    if others:
         logger.warning(
-            "Other admin accounts still exist (not the configured ADMIN_EMAIL): "
-            + ", ".join(a["email"] for a in stale_admins)
+            "Other admin accounts still have access: "
+            + ", ".join(a.get("email") or a.get("mobile") or "?" for a in others)
         )
 
-    logger.info(f"Krishi Yanter API started | email_configured={EMAIL_CONFIGURED}")
+    logger.info(
+        f"Krishi Yanter API started | email_configured={EMAIL_CONFIGURED} | "
+        f"admin_phone={ADMIN_PHONE or '(not set)'} | phone_login={FIREBASE_ADMIN_READY}"
+    )
 
 
 # ---- Routes ----
@@ -942,6 +1055,61 @@ async def set_language(body: LanguageIn, user=Depends(current_user)):
     """Remember which language this user reads, so broadcasts can be sent in it."""
     await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"lang": body.lang}})
     return {"lang": body.lang}
+
+
+@api.post("/auth/firebase", response_model=Token)
+async def auth_firebase(body: FirebaseLoginIn):
+    """Log in / sign up with a phone number verified by Firebase.
+
+    The app runs Firebase's phone flow (SMS or the configured test number), then
+    sends us the resulting ID token. We verify it with Firebase Admin, resolve the
+    account by phone number and issue the app's own long-lived JWT - so roles,
+    bans and sessions all keep working exactly as before.
+    """
+    if not FIREBASE_ADMIN_READY:
+        raise HTTPException(503, "Phone sign-in is not configured on the server")
+    try:
+        decoded = fb_auth.verify_id_token(body.id_token, check_revoked=False)
+    except Exception as e:
+        logger.warning(f"firebase id token rejected: {e}")
+        raise HTTPException(401, "Could not verify this phone number. Please try again.")
+
+    phone = norm_phone(decoded.get("phone_number"))
+    if not phone:
+        raise HTTPException(400, "Firebase did not return a phone number")
+
+    user = await db.users.find_one({"mobile": phone}, {"_id": 0, "password_hash": 0})
+    if user and user.get("is_banned"):
+        raise HTTPException(403, "Account has been banned")
+
+    if not user:
+        is_admin_phone = bool(ADMIN_PHONE and phone == ADMIN_PHONE)
+        doc = {
+            "user_id": str(uuid.uuid4()),
+            "name": (body.name or decoded.get("name") or "Farmer")[:100],
+            "mobile": phone,
+            "email": f"{phone[3:]}@phone.krishiyanter.app",
+            "email_verified": True,
+            "role": "admin" if is_admin_phone else "user",
+            "signup_method": "phone",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(doc)
+        user = await db.users.find_one({"user_id": doc["user_id"]}, {"_id": 0, "password_hash": 0})
+        logger.info(f"phone signup: {phone}" + (" (admin)" if is_admin_phone else ""))
+    else:
+        updates: Dict[str, Any] = {}
+        if body.name and not user.get("name"):
+            updates["name"] = body.name[:100]
+        if ADMIN_PHONE and phone == ADMIN_PHONE and user.get("role") != "admin":
+            updates["role"] = "admin"
+        if updates:
+            await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
+            user = await db.users.find_one(
+                {"user_id": user["user_id"]}, {"_id": 0, "password_hash": 0}
+            )
+
+    return Token(access_token=make_token(user), user=user)
 
 
 @api.post("/auth/refresh", response_model=Token)
