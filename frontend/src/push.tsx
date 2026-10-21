@@ -4,10 +4,12 @@ import * as Notifications from "expo-notifications";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "./api";
 import { useAuth } from "./auth-context";
+import { useLang } from "./i18n";
 import { useToast } from "./toast";
 
-/** Request permission, get the native device token and register it with the backend. */
-export async function registerForPush(userId: string): Promise<void> {
+/** Request permission, get the native device token and register it with the backend.
+ *  The app language is sent along so broadcasts can arrive in the right language. */
+export async function registerForPush(userId: string, lang: "en" | "hi" = "en"): Promise<void> {
   if (Platform.OS === "web") return;
   try {
     const { status } = await Notifications.requestPermissionsAsync();
@@ -17,25 +19,30 @@ export async function registerForPush(userId: string): Promise<void> {
       user_id: userId,
       platform: Platform.OS,
       device_token: String(tokenResp.data),
+      lang,
     });
   } catch {
     /* push registration is non-blocking (e.g. Expo Go / web / no FCM) */
   }
 }
 
-/** Mounted once inside the auth + toast providers. Registers the device on login
- *  and every time the app returns to the foreground; nudges denied users weekly. */
+/** Mounted once inside the auth + toast providers. Registers the device on login,
+ *  whenever the app returns to the foreground, and when the language changes. */
 export const PushRegistrar: React.FC = () => {
   const { user } = useAuth();
+  const { lang } = useLang();
   const toast = useToast();
 
   useEffect(() => {
     if (Platform.OS === "web" || !user) return;
 
-    registerForPush(user.user_id);
+    // Keep the server-side language preference current even if the user has
+    // denied notification permission (it still drives the in-app bell copy).
+    api.setLanguage(lang).catch(() => {});
+    registerForPush(user.user_id, lang);
 
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") registerForPush(user.user_id);
+      if (state === "active") registerForPush(user.user_id, lang);
     });
 
     (async () => {
@@ -54,7 +61,7 @@ export const PushRegistrar: React.FC = () => {
     })();
 
     return () => sub.remove();
-  }, [user, toast]);
+  }, [user, toast, lang]);
 
   return null;
 };
