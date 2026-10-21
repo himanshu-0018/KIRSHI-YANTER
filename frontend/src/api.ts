@@ -122,6 +122,12 @@ export const api = {
   },
   login: (email: string) =>
     request<any>("/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
+  /** Phone sign-in: exchange a Firebase ID token for our own long-lived JWT. */
+  authFirebase: (id_token: string, name?: string) =>
+    request<{ access_token: string; user: any }>("/auth/firebase", {
+      method: "POST",
+      body: JSON.stringify({ id_token, name }),
+    }),
   resendOtp: (email: string) => request("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email }) }),
   me: () => request("/auth/me", { auth: true }),
   /** Tell the backend which language this user reads (used to pick the right
