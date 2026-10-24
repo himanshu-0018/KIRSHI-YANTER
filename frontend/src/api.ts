@@ -112,16 +112,7 @@ async function request<T = any>(path: string, opts: RequestInit & { auth?: boole
 }
 
 export const api = {
-  // auth (passwordless, email OTP)
-  signup: (body: { name: string; mobile: string; email: string }) =>
-    request("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
-  verifyEmail: async (email: string, otp: string) => {
-    const d = await request<any>("/auth/verify-email", { method: "POST", body: JSON.stringify({ email, otp }) });
-    await setToken(d.access_token);
-    return d;
-  },
-  login: (email: string) =>
-    request<any>("/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
+  // auth (phone + SMS OTP)
   /** Phone sign-in: ask the backend to SMS a 6-digit code. */
   sendPhoneOtp: (mobile: string) =>
     request<{ message: string; sent: boolean; dev_otp?: string; resend_after?: number }>("/auth/phone/otp", {
@@ -134,8 +125,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ mobile, otp, name }),
     }),
-  resendOtp: (email: string) => request("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email }) }),
   me: () => request("/auth/me", { auth: true }),
+  /** Complete or edit the signed-in user's profile. */
+  updateProfile: (body: {
+    first_name: string; last_name: string; email?: string;
+    address?: string; zip_code?: string; avatar?: string;
+  }) => request<any>("/auth/profile", { method: "PATCH", body: JSON.stringify(body), auth: true }),
+  /** Public seller card (no mobile / email). */
+  sellerProfile: (user_id: string) => request<any>(`/sellers/${user_id}`),
   /** Tell the backend which language this user reads (used to pick the right
    *  language for broadcast notifications). */
   setLanguage: (lang: "en" | "hi") =>
@@ -212,6 +209,7 @@ export const api = {
   // admin
   adminUsers: (q?: string) => request<any[]>(`/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, { auth: true }),
   adminToggleBan: (id: string) => request(`/admin/users/${id}/ban`, { method: "PATCH", auth: true }),
+  adminDeleteUser: (id: string) => request(`/admin/users/${id}`, { method: "DELETE", auth: true }),
   adminAllListings: (status?: string) => request<any[]>(`/admin/listings${status ? `?status=${status}` : ""}`, { auth: true }),
   adminDeleteListing: (id: string) => request(`/admin/listings/${id}`, { method: "DELETE", auth: true }),
   adminCreateCategory: (body: any) => request("/categories", { method: "POST", body: JSON.stringify(body), auth: true }),
