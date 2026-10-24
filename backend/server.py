@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, List, Any, Dict
 
+import bcrypt
 import jwt
 import requests
 import httpx
@@ -26,7 +27,7 @@ from fastapi.security import OAuth2PasswordBearer
 from fastapi.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).parent
@@ -46,6 +47,7 @@ JWT_ISSUER = os.environ.get('JWT_ISSUER', 'krishi-yanter')
 JWT_MINUTES = int(os.environ.get('JWT_MINUTES', '5256000'))
 OTP_PEPPER = os.environ['OTP_PEPPER'].encode()
 ADMIN_EMAIL = os.environ.get('ADMIN_EMAIL', 'admin@krishiyanter.com').lower()
+ADMIN_PASSWORD = os.environ.get('ADMIN_PASSWORD', 'Admin@KrishiYanter2026')
 ADMIN_NAME = os.environ.get('ADMIN_NAME', 'Krishi Yanter Admin')
 ADMIN_MOBILE = os.environ.get('ADMIN_MOBILE', '+919999999999')
 
@@ -73,6 +75,11 @@ def norm_phone(value: Optional[str]) -> Optional[str]:
 # (e.g. 9876543210) - +91 is added here. Change the variable and the admin
 # account follows on the next restart; nothing else to edit.
 ADMIN_PHONE = norm_phone(os.environ.get('ADMIN_MOBILE', ''))
+
+# ---- Email Config (Google HTTPS Webhook / Brevo fallback) ----
+GMAIL_WEBHOOK_URL = os.environ.get('GMAIL_WEBHOOK_URL', '').strip()
+BREVO_API_KEY = os.environ.get('BREVO_API_KEY', '').strip()
+EMAIL_CONFIGURED = bool(GMAIL_WEBHOOK_URL or BREVO_API_KEY)
 
 # ---- SMS OTP delivery ----------------------------------------------------
 # Two providers are supported. Pick one with SMS_PROVIDER, otherwise it is
@@ -189,6 +196,33 @@ elif FCM_CLIENT_EMAIL and FCM_PRIVATE_KEY:
     }
 
 FCM_CONFIGURED = _fcm_creds is not None
+
+# ---- Firebase Admin (verifies the phone sign-in token issued by the app) ----
+try:
+    import firebase_admin
+    from firebase_admin import auth as fb_auth, credentials as fb_credentials
+except Exception:  # pragma: no cover - optional dependency
+    firebase_admin = None
+    fb_auth = None
+    fb_credentials = None
+
+FIREBASE_ADMIN_READY = False
+if _fcm_creds and firebase_admin:
+    try:
+        try:
+            firebase_admin.get_app()
+            FIREBASE_ADMIN_READY = True
+        except ValueError:
+            firebase_admin.initialize_app(fb_credentials.Certificate({
+                "type": "service_account",
+                "project_id": _fcm_creds["project_id"],
+                "private_key": _fcm_creds["private_key"],
+                "client_email": _fcm_creds["client_email"],
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }))
+            FIREBASE_ADMIN_READY = True
+    except Exception as e:  # pragma: no cover
+        logger.error(f"Firebase Admin init failed (phone sign-in disabled): {e}")
 
 PUSH_BASE_URL = "https://integrations.emergentagent.com"
 PUSH_KEY = os.environ.get("EMERGENT_PUSH_KEY", "placeholder")
@@ -501,10 +535,25 @@ db = client[DB_NAME]
 # ---- App ----
 app = FastAPI(title="Krishi Yanter API")
 api = APIRouter(prefix="/api")
-oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/phone/verify", auto_error=False)
+oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
 # ---- Helpers ----
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+def norm_email(email: str) -> str:
+    return email.strip().lower()
+
+def otp_digest(email: str, otp: str) -> str:
+    return hmac.new(OTP_PEPPER, f"{norm_email(email)}:{otp}".encode(), hashlib.sha256).hexdigest()
+
 def otp_digest_for(identifier: str, otp: str) -> str:
     """OTP digest for any identifier (email or E.164 phone)."""
     return hmac.new(OTP_PEPPER, f"{identifier}:{otp}".encode(), hashlib.sha256).hexdigest()
@@ -523,6 +572,74 @@ def make_token(user: dict) -> str:
 
 
 # ---- HTTPS Email Delivery (Port 443) ----
+def _send_email_http_sync(to_email: str, subject: str, html_content: str) -> bool:
+    """Sends email over HTTPS port 443 to bypass Railway SMTP port blocking."""
+    # Method 1: Google Apps Script Webhook (Direct Gmail delivery)
+    if GMAIL_WEBHOOK_URL:
+        try:
+            resp = requests.post(
+                GMAIL_WEBHOOK_URL,
+                json={"to": to_email, "subject": subject, "html": html_content},
+                timeout=12,
+                allow_redirects=True,
+            )
+            if resp.status_code == 200:
+                logger.info(f"OTP email sent to {to_email} via Google Apps Script")
+                return True
+            logger.warning(f"Google Webhook returned status {resp.status_code}: {resp.text}")
+        except Exception as e:
+            logger.error(f"Google Webhook call failed: {e}")
+
+    # Method 2: Brevo HTTPS REST API (Fallback)
+    if BREVO_API_KEY:
+        try:
+            resp = requests.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": BREVO_API_KEY, "Content-Type": "application/json"},
+                json={
+                    "sender": {"name": "Krishi Yanter", "email": "krishiyanter@gmail.com"},
+                    "to": [{"email": to_email}],
+                    "subject": subject,
+                    "htmlContent": html_content,
+                },
+                timeout=10,
+            )
+            if resp.status_code in (200, 201):
+                logger.info(f"OTP email sent to {to_email} via Brevo")
+                return True
+            logger.warning(f"Brevo returned status {resp.status_code}: {resp.text}")
+        except Exception as e:
+            logger.error(f"Brevo API call failed: {e}")
+
+    return False
+
+
+async def send_otp_email(to_email: str, otp: str, name: str) -> bool:
+    """Send OTP verification email via HTTPS webhook."""
+    if not EMAIL_CONFIGURED:
+        logger.info(f"[DEV] OTP for {to_email}: {otp}")
+        return False
+    html = (
+        f'<table role="presentation" width="100%"><tr><td style="padding:24px;font-family:Arial,sans-serif;background:#F9F8F6">'
+        f'<h2 style="color:#2A6F41;margin:0 0 12px">Krishi Yanter</h2>'
+        f'<p>Hi {name},</p>'
+        f'<p>Your verification code is:</p>'
+        f'<p style="font-size:28px;font-weight:bold;letter-spacing:4px;color:#1A2421;background:#D8E6DC;padding:12px 20px;border-radius:12px;display:inline-block">{otp}</p>'
+        f'<p>This code expires in 10 minutes.</p>'
+        f'<p style="font-size:12px;color:#5C6B61;margin-top:24px">Sent by Krishi Yanter. We never ask for your password by email.</p>'
+        f'</td></tr></table>'
+    )
+    try:
+        sent = await run_in_threadpool(_send_email_http_sync, to_email, "Your Krishi Yanter verification code", html)
+        if not sent:
+            logger.info(f"[FALLBACK] OTP for {to_email}: {otp}")
+        return sent
+    except Exception as e:
+        logger.error(f"Email delivery error: {e}")
+        logger.info(f"[FALLBACK] OTP for {to_email}: {otp}")
+        return False
+
+
 # ---- SMS OTP delivery ----
 _fast2sms_http = httpx.AsyncClient(base_url="https://www.fast2sms.com", timeout=15.0)
 _twofactor_http = httpx.AsyncClient(base_url="https://2factor.in", timeout=15.0)
@@ -699,8 +816,28 @@ def _get_object_sync(path: str):
 
 
 # ---- Models ----
+class SignupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    mobile: str = Field(min_length=7, max_length=20)
+    email: EmailStr
+
+class VerifyIn(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6)
+
+class LoginIn(BaseModel):
+    email: EmailStr
+
+class ResendIn(BaseModel):
+    email: EmailStr
+
 class LanguageIn(BaseModel):
     lang: str = Field(pattern="^(en|hi)$")
+
+class FirebaseLoginIn(BaseModel):
+    """Phone sign-in: the app proves ownership with Firebase, we issue the session."""
+    id_token: str = Field(min_length=20)
+    name: Optional[str] = Field(default=None, max_length=100)
 
 class Token(BaseModel):
     access_token: str
@@ -782,6 +919,8 @@ MIN_PHOTOS = 4
 async def startup():
     await db.users.create_index("email", unique=True)
     await db.users.create_index("user_id", unique=True)
+    await db.email_otps.create_index("expires_at", expireAfterSeconds=0)
+    await db.email_otps.create_index("email")
     await db.phone_otps.create_index("mobile", unique=True)
     await db.phone_otps.create_index("expires_at", expireAfterSeconds=0)
     await db.listings.create_index("listing_id", unique=True)
@@ -836,16 +975,6 @@ async def startup():
     if fixed:
         logger.info(f"mobile normalisation: {fixed} account(s) converted to E.164 (+91…)")
 
-    # Accounts created before the profile screen already have a name; don't force
-    # them through onboarding again. New accounts get profile_completed=False at
-    # creation, so they are not touched here.
-    legacy = await db.users.update_many(
-        {"profile_completed": {"$exists": False}, "name": {"$nin": ["", None]}},
-        {"$set": {"profile_completed": True}},
-    )
-    if legacy.modified_count:
-        logger.info(f"profile_completed backfilled for {legacy.modified_count} existing account(s)")
-
     # ---- Admin identity: phone (primary) + email (fallback) ----
     PLACEHOLDER_PHONE = "+919999999999"
     email_user = await db.users.find_one({"email": ADMIN_EMAIL}) if ADMIN_EMAIL else None
@@ -891,6 +1020,7 @@ async def startup():
             "name": ADMIN_NAME,
             "mobile": seeded_phone,
             "email": seeded_email,
+            "password_hash": hash_password(ADMIN_PASSWORD),
             "email_verified": True,
             "role": "admin",
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -914,8 +1044,8 @@ async def startup():
         )
 
     logger.info(
-        f"Krishi Yanter API started | sms_otp={SMS_PROVIDER if SMS_CONFIGURED else 'not-configured'} | "
-        f"admin_phone={ADMIN_PHONE or '(not set)'}"
+        f"Krishi Yanter API started | email_configured={EMAIL_CONFIGURED} | "
+        f"admin_phone={ADMIN_PHONE or '(not set)'} | phone_login={FIREBASE_ADMIN_READY}"
     )
 
 
@@ -928,6 +1058,7 @@ async def root():
 async def health():
     return {
         "status": "ok",
+        "email_configured": EMAIL_CONFIGURED,
         "storage_configured": True,
         "storage_mode": "r2" if r2_client else "local",
         "push_configured": PUSH_CONFIGURED,
@@ -1006,6 +1137,108 @@ async def unregister_push(body: RegisterPushBody, user=Depends(current_user)):
 
 
 # ---- Auth ----
+@api.post("/auth/signup", status_code=202)
+async def signup(body: SignupIn):
+    email = norm_email(str(body.email))
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        if existing.get("email_verified"):
+            raise HTTPException(409, "Email already registered")
+        await db.users.update_one(
+            {"email": email},
+            {"$set": {
+                "name": body.name.strip(),
+                "mobile": body.mobile.strip(),
+            }}
+        )
+    else:
+        await db.users.insert_one({
+            "user_id": str(uuid.uuid4()),
+            "name": body.name.strip(),
+            "mobile": body.mobile.strip(),
+            "email": email,
+            "email_verified": False,
+            "role": "user",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    await db.email_otps.delete_many({"email": email})
+    await db.email_otps.insert_one({
+        "email": email,
+        "digest": otp_digest(email, otp),
+        "attempts": 0,
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
+    })
+    sent = await send_otp_email(email, otp, body.name)
+    resp = {"message": "Verification code sent", "email_sent": sent}
+    if not EMAIL_CONFIGURED:
+        resp["dev_otp"] = otp
+    return resp
+
+
+@api.post("/auth/resend-otp")
+async def resend_otp(body: ResendIn):
+    email = norm_email(str(body.email))
+    user = await db.users.find_one({"email": email})
+    if not user:
+        raise HTTPException(404, "User not found")
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    await db.email_otps.delete_many({"email": email})
+    await db.email_otps.insert_one({
+        "email": email,
+        "digest": otp_digest(email, otp),
+        "attempts": 0,
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
+    })
+    sent = await send_otp_email(email, otp, user["name"])
+    resp = {"message": "OTP resent", "email_sent": sent}
+    if not EMAIL_CONFIGURED:
+        resp["dev_otp"] = otp
+    return resp
+
+
+@api.post("/auth/verify-email", response_model=Token)
+async def verify_email(body: VerifyIn):
+    email = norm_email(str(body.email))
+    record = await db.email_otps.find_one({"email": email})
+    if not record or record.get("attempts", 0) >= 5:
+        raise HTTPException(400, "Invalid or expired code")
+    if datetime.now(timezone.utc) > record["expires_at"].replace(tzinfo=timezone.utc):
+        await db.email_otps.delete_one({"_id": record["_id"]})
+        raise HTTPException(400, "Code expired")
+    if not hmac.compare_digest(record["digest"], otp_digest(email, body.otp)):
+        await db.email_otps.update_one({"_id": record["_id"]}, {"$inc": {"attempts": 1}})
+        raise HTTPException(400, "Invalid code")
+    await db.users.update_one({"email": email}, {"$set": {"email_verified": True}})
+    await db.email_otps.delete_one({"_id": record["_id"]})
+    user = await db.users.find_one({"email": email}, {"_id": 0, "password_hash": 0})
+    return Token(access_token=make_token(user), user=user)
+
+
+@api.post("/auth/login")
+async def login(body: LoginIn):
+    email = norm_email(str(body.email))
+    user = await db.users.find_one({"email": email})
+    if not user:
+        raise HTTPException(404, "No account found with this email. Please sign up.")
+    if user.get("is_banned"):
+        raise HTTPException(403, "Account has been banned")
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    await db.email_otps.delete_many({"email": email})
+    await db.email_otps.insert_one({
+        "email": email,
+        "digest": otp_digest(email, otp),
+        "attempts": 0,
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
+    })
+    sent = await send_otp_email(email, otp, user.get("name", ""))
+    resp = {"message": "Login code sent", "email_sent": sent}
+    if not EMAIL_CONFIGURED:
+        resp["dev_otp"] = otp
+    return resp
+
+
 @api.get("/auth/me")
 async def me(user=Depends(current_user)):
     return user
@@ -1016,6 +1249,61 @@ async def set_language(body: LanguageIn, user=Depends(current_user)):
     """Remember which language this user reads, so broadcasts can be sent in it."""
     await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"lang": body.lang}})
     return {"lang": body.lang}
+
+
+@api.post("/auth/firebase", response_model=Token)
+async def auth_firebase(body: FirebaseLoginIn):
+    """Log in / sign up with a phone number verified by Firebase.
+
+    The app runs Firebase's phone flow (SMS or the configured test number), then
+    sends us the resulting ID token. We verify it with Firebase Admin, resolve the
+    account by phone number and issue the app's own long-lived JWT - so roles,
+    bans and sessions all keep working exactly as before.
+    """
+    if not FIREBASE_ADMIN_READY:
+        raise HTTPException(503, "Phone sign-in is not configured on the server")
+    try:
+        decoded = fb_auth.verify_id_token(body.id_token, check_revoked=False)
+    except Exception as e:
+        logger.warning(f"firebase id token rejected: {e}")
+        raise HTTPException(401, "Could not verify this phone number. Please try again.")
+
+    phone = norm_phone(decoded.get("phone_number"))
+    if not phone:
+        raise HTTPException(400, "Firebase did not return a phone number")
+
+    user = await db.users.find_one({"mobile": phone}, {"_id": 0, "password_hash": 0})
+    if user and user.get("is_banned"):
+        raise HTTPException(403, "Account has been banned")
+
+    if not user:
+        is_admin_phone = bool(ADMIN_PHONE and phone == ADMIN_PHONE)
+        doc = {
+            "user_id": str(uuid.uuid4()),
+            "name": (body.name or decoded.get("name") or "Farmer")[:100],
+            "mobile": phone,
+            "email": f"{phone[3:]}@phone.krishiyanter.app",
+            "email_verified": True,
+            "role": "admin" if is_admin_phone else "user",
+            "signup_method": "phone",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(doc)
+        user = await db.users.find_one({"user_id": doc["user_id"]}, {"_id": 0, "password_hash": 0})
+        logger.info(f"phone signup: {phone}" + (" (admin)" if is_admin_phone else ""))
+    else:
+        updates: Dict[str, Any] = {}
+        if body.name and not user.get("name"):
+            updates["name"] = body.name[:100]
+        if ADMIN_PHONE and phone == ADMIN_PHONE and user.get("role") != "admin":
+            updates["role"] = "admin"
+        if updates:
+            await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
+            user = await db.users.find_one(
+                {"user_id": user["user_id"]}, {"_id": 0, "password_hash": 0}
+            )
+
+    return Token(access_token=make_token(user), user=user)
 
 
 # ---- Phone login with SMS OTP (Fast2SMS) ----------------------------------
@@ -1038,15 +1326,12 @@ async def _resolve_phone_user(phone: str, name: Optional[str]) -> dict:
         is_admin_phone = bool(ADMIN_PHONE and phone == ADMIN_PHONE)
         doc = {
             "user_id": str(uuid.uuid4()),
-            "name": (name or "")[:100],
-            "first_name": "",
-            "last_name": "",
+            "name": (name or "Farmer")[:100],
             "mobile": phone,
             "email": f"{phone[3:]}@phone.krishiyanter.app",
             "email_verified": True,
             "role": "admin" if is_admin_phone else "user",
             "signup_method": "phone",
-            "profile_completed": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         await db.users.insert_one(doc)
@@ -1135,93 +1420,6 @@ async def phone_send_otp(body: PhoneOtpIn):
         resp["dev_otp"] = otp
         logger.info(f"[DEV] OTP for {phone}: {otp}")
     return resp
-
-
-def _delete_object_sync(path: str) -> bool:
-    if not r2_client:
-        dest = LOCAL_STORAGE_DIR / path
-        try:
-            dest.unlink()
-            return True
-        except FileNotFoundError:
-            return False
-    r2_client.delete_object(Bucket=R2_BUCKET, Key=path)
-    return True
-
-
-async def delete_stored_file(path: Optional[str]) -> bool:
-    """Remove one uploaded file from storage and its tracking row. Never raises."""
-    if not path or path.startswith("http"):
-        return False
-    try:
-        ok = await run_in_threadpool(_delete_object_sync, path)
-    except Exception as e:
-        logger.warning(f"could not delete stored file {path}: {e}")
-        return False
-    await db.uploads.delete_many({"path": path})
-    return ok
-
-
-async def delete_user_uploads(user_id: str) -> int:
-    """Delete every file this user uploaded: avatar plus all listing photos."""
-    paths = [
-        d["path"] async for d in db.uploads.find({"owner_id": user_id}, {"_id": 0, "path": 1})
-    ]
-    removed = 0
-    for path in paths:
-        if await delete_stored_file(path):
-            removed += 1
-    return removed
-
-
-class ProfileIn(BaseModel):
-    first_name: str = Field(min_length=1, max_length=50)
-    last_name: str = Field(min_length=1, max_length=50)
-    email: Optional[str] = Field(default=None, max_length=120)
-    address: Optional[str] = Field(default=None, max_length=300)
-    zip_code: Optional[str] = Field(default=None, max_length=12)
-    avatar: Optional[str] = Field(default=None, max_length=400)
-
-
-@api.patch("/auth/profile")
-async def update_profile(body: ProfileIn, user=Depends(current_user)):
-    """Complete or edit the user's own profile.
-
-    Called right after the first SMS login (the app routes new users here) and
-    from the profile tab later. `name` is kept in sync because listings, chat
-    and notifications display it.
-    """
-    first = body.first_name.strip()
-    last = body.last_name.strip()
-    updates: Dict[str, Any] = {
-        "first_name": first,
-        "last_name": last,
-        "name": f"{first} {last}".strip(),
-        "profile_completed": True,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    if body.address is not None:
-        updates["address"] = body.address.strip() or None
-    if body.zip_code is not None:
-        updates["zip_code"] = body.zip_code.strip() or None
-    if body.avatar is not None:
-        updates["avatar"] = body.avatar.strip() or None
-
-    email = (body.email or "").strip().lower()
-    if email:
-        if "@" not in email or "." not in email.split("@")[-1]:
-            raise HTTPException(400, "Enter a valid email address")
-        taken = await db.users.find_one({"email": email, "user_id": {"$ne": user["user_id"]}})
-        if taken:
-            raise HTTPException(409, "This email is already in use")
-        updates["email"] = email
-
-    previous_avatar = user.get("avatar")
-    await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
-    # Replacing or removing the photo should not leave the old file in storage.
-    if body.avatar is not None and previous_avatar and previous_avatar != updates.get("avatar"):
-        await delete_stored_file(previous_avatar)
-    return await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0, "password_hash": 0})
 
 
 @api.post("/auth/phone/verify", response_model=Token)
@@ -1405,15 +1603,12 @@ async def list_listings(
     category: Optional[str] = None,
     q: Optional[str] = None,
     district: Optional[str] = None,
-    seller_id: Optional[str] = None,
     min_price: Optional[float] = None,
     max_price: Optional[float] = None,
     limit: int = 50,
     skip: int = 0,
 ):
     query: Dict[str, Any] = {"status": "active"}
-    if seller_id:
-        query["owner_id"] = seller_id
     if category:
         query["category_key"] = category
     if district:
@@ -1439,45 +1634,6 @@ async def my_listings(user=Depends(current_user)):
         {"owner_id": user["user_id"], "status": {"$ne": "deleted"}}, {"_id": 0}
     ).sort("created_at", -1).to_list(100)
     return items
-
-@api.get("/sellers/{user_id}")
-async def seller_profile(user_id: str):
-    """Public card shown on a listing page: name, avatar, area and deal counts.
-
-    Deliberately excludes mobile, email, full address and zip - contact details
-    are only released through an accepted contact request.
-    """
-    u = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
-    if not u or u.get("is_banned"):
-        raise HTTPException(404, "Seller not found")
-
-    total_deals = await db.listings.count_documents(
-        {"owner_id": user_id, "status": {"$ne": "deleted"}}
-    )
-    active = await db.listings.count_documents({"owner_id": user_id, "status": "active"})
-
-    # Location comes from their most recent ad, never from the private address.
-    latest = await db.listings.find_one(
-        {"owner_id": user_id, "status": {"$ne": "deleted"}},
-        {"_id": 0, "village": 1, "district": 1, "state": 1},
-        sort=[("created_at", -1)],
-    )
-
-    full_name = " ".join(x for x in [u.get("first_name"), u.get("last_name")] if x).strip()
-    return {
-        "user_id": user_id,
-        "name": full_name or u.get("name") or "Seller",
-        "first_name": u.get("first_name") or "",
-        "last_name": u.get("last_name") or "",
-        "avatar": u.get("avatar"),
-        "member_since": u.get("created_at"),
-        "village": (latest or {}).get("village"),
-        "district": (latest or {}).get("district"),
-        "state": (latest or {}).get("state"),
-        "total_deals": total_deals,
-        "active_listings": active,
-    }
-
 
 @api.get("/listings/{listing_id}")
 async def get_listing(listing_id: str):
@@ -1829,62 +1985,6 @@ async def admin_toggle_ban(user_id: str, admin=Depends(admin_only)):
     new_val = not bool(target.get("is_banned"))
     await db.users.update_one({"user_id": user_id}, {"$set": {"is_banned": new_val}})
     return {"user_id": user_id, "is_banned": new_val}
-
-
-@api.delete("/admin/users/{user_id}")
-async def admin_delete_user(user_id: str, admin=Depends(admin_only)):
-    """Delete an account and everything it owns.
-
-    Irreversible. Admin accounts are protected, and an admin cannot delete their
-    own account - otherwise it would be possible to lock everyone out.
-    """
-    if user_id == admin["user_id"]:
-        raise HTTPException(400, "You cannot delete your own account")
-    target = await db.users.find_one({"user_id": user_id})
-    if not target:
-        raise HTTPException(404, "User not found")
-    if target.get("role") == "admin":
-        raise HTTPException(400, "Admin accounts cannot be deleted")
-
-    listing_ids = [
-        d["listing_id"]
-        async for d in db.listings.find({"owner_id": user_id}, {"_id": 0, "listing_id": 1})
-    ]
-    thread_ids = [
-        d["enquiry_id"]
-        async for d in db.enquiries.find(
-            {"$or": [{"buyer_id": user_id}, {"seller_id": user_id}]}, {"_id": 0, "enquiry_id": 1}
-        )
-    ]
-
-    removed: Dict[str, int] = {}
-    if listing_ids:
-        removed["favorites_on_listings"] = (await db.favorites.delete_many(
-            {"listing_id": {"$in": listing_ids}})).deleted_count
-    removed["listings"] = (await db.listings.delete_many({"owner_id": user_id})).deleted_count
-    removed["favorites"] = (await db.favorites.delete_many({"user_id": user_id})).deleted_count
-    if thread_ids:
-        removed["messages"] = (await db.messages.delete_many(
-            {"thread_id": {"$in": thread_ids}})).deleted_count
-    removed["threads"] = (await db.enquiries.delete_many(
-        {"$or": [{"buyer_id": user_id}, {"seller_id": user_id}]})).deleted_count
-    removed["contact_requests"] = (await db.contact_requests.delete_many(
-        {"$or": [{"buyer_id": user_id}, {"seller_id": user_id}]})).deleted_count
-    removed["notifications"] = (await db.notifications.delete_many({"user_id": user_id})).deleted_count
-    removed["push_tokens"] = (await db.push_tokens.delete_many({"user_id": user_id})).deleted_count
-    if target.get("mobile"):
-        removed["pending_otps"] = (await db.phone_otps.delete_many(
-            {"mobile": target["mobile"]})).deleted_count
-
-    # Files live in R2 (or local disk); remove every one this user uploaded.
-    removed["files"] = await delete_user_uploads(user_id)
-
-    await db.users.delete_one({"user_id": user_id})
-    logger.info(
-        f"admin deleted account {target.get('email') or target.get('mobile')} "
-        f"({user_id}): {removed}"
-    )
-    return {"deleted": user_id, "email": target.get("email"), "removed": removed}
 
 
 @api.get("/admin/listings")
