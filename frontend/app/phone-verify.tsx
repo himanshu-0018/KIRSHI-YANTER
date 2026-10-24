@@ -5,13 +5,11 @@ import {
 } from "react-native";
 import { useRouter, useLocalSearchParams, Redirect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { getAuth, getIdToken, signInWithPhoneNumber } from "@react-native-firebase/auth";
+import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
 import { api, setToken } from "@/src/api";
 import { useLang } from "@/src/i18n";
 import { useAuth } from "@/src/auth-context";
-import {
-  getPhoneConfirmation, setPhoneConfirmation, toE164, firebaseAuthErrorMessage,
-} from "@/src/phone-auth";
+import { translateApiError } from "@/src/errors";
 import { colors, spacing, radius } from "@/src/theme";
 
 export default function PhoneVerifyScreen() {
@@ -19,12 +17,18 @@ export default function PhoneVerifyScreen() {
   const insets = useSafeAreaInsets();
   const { t } = useLang();
   const { user, loading, refresh } = useAuth();
-  const { phone, name } = useLocalSearchParams<{ phone: string; name?: string }>();
+  const { phone, name, devOtp, resendAfter } = useLocalSearchParams<{
+    phone: string; name?: string; devOtp?: string; resendAfter?: string;
+  }>();
+
+  // The backend decides the cooldown; fall back to 60s (one minute).
+  const cooldown = Number(resendAfter) > 0 ? Number(resendAfter) : 60;
 
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [seconds, setSeconds] = useState(30);
+  const [seconds, setSeconds] = useState(cooldown);
+  const [dev, setDev] = useState(devOtp ? String(devOtp) : "");
 
   useEffect(() => {
     if (seconds <= 0) return;
@@ -34,33 +38,17 @@ export default function PhoneVerifyScreen() {
 
   if (!loading && user) return <Redirect href="/(tabs)" />;
 
-  /** Exchange the Firebase session for our own JWT. */
-  const finish = async () => {
-    const fbUser = getAuth().currentUser;
-    if (!fbUser) throw new Error("no-firebase-user");
-    const idToken = await getIdToken(fbUser);
-    const res = await api.authFirebase(idToken, name ? String(name) : undefined);
-    if (res?.access_token) await setToken(res.access_token);
-    await refresh();
-    router.replace("/(tabs)");
-  };
-
   const verify = async () => {
     setErr("");
     if (code.length !== 6) { setErr(t("enter_6_digit")); return; }
     setBusy(true);
     try {
-      const confirmation = getPhoneConfirmation();
-      if (!confirmation) { setErr(t("err_code_expired")); return; }
-      try {
-        await confirmation.confirm(code);
-      } catch (e: any) {
-        // Android may auto-verify and already have a signed-in user.
-        if (!getAuth().currentUser) throw e;
-      }
-      await finish();
+      const res = await api.verifyPhoneOtp(String(phone), code, name ? String(name) : undefined);
+      if (res?.access_token) await setToken(res.access_token);
+      await refresh();
+      router.replace("/(tabs)");
     } catch (e: any) {
-      setErr(e?.code ? firebaseAuthErrorMessage(e, t) : (e?.message || t("err_code_invalid")));
+      setErr(translateApiError(e, t));
     } finally {
       setBusy(false);
     }
@@ -69,11 +57,16 @@ export default function PhoneVerifyScreen() {
   const resend = async () => {
     setErr("");
     try {
-      const confirmation = await signInWithPhoneNumber(getAuth(), toE164(String(phone)));
-      setPhoneConfirmation(confirmation);
-      setSeconds(30);
+      const res = await api.sendPhoneOtp(String(phone));
+      setDev(res?.dev_otp || "");
+      setSeconds(res?.resend_after && res.resend_after > 0 ? res.resend_after : cooldown);
+      setCode("");
+      setErr("");
     } catch (e: any) {
-      setErr(firebaseAuthErrorMessage(e, t));
+      // If the server says we were too early, adopt its remaining seconds.
+      const m = String(e?.message || "").match(/wait (\d+)s/i);
+      if (m) setSeconds(Number(m[1]));
+      setErr(translateApiError(e, t));
     }
   };
 
@@ -104,6 +97,7 @@ export default function PhoneVerifyScreen() {
           placeholderTextColor={colors.muted}
         />
 
+        {dev ? <Text testID="phone-dev-otp" style={styles.dev}>Dev OTP: {dev}</Text> : null}
         {err ? <Text testID="phone-otp-error" style={styles.err}>{err}</Text> : null}
 
         <Pressable testID="phone-verify-btn" style={styles.btn} onPress={verify} disabled={busy}>
@@ -114,10 +108,17 @@ export default function PhoneVerifyScreen() {
           testID="phone-resend-btn"
           onPress={resend}
           disabled={seconds > 0}
-          style={styles.link}
+          style={[styles.link, seconds > 0 && styles.linkDisabled]}
         >
+          <MaterialDesignIcons
+            name={seconds > 0 ? "clock-outline" : "refresh"}
+            size={16}
+            color={seconds > 0 ? colors.muted : colors.brandPrimary}
+          />
           <Text style={[styles.linkText, seconds > 0 && { color: colors.muted }]}>
-            {seconds > 0 ? `${t("resend_code_btn")} (${seconds})` : t("resend_code_btn")}
+            {seconds > 0
+              ? `${t("resend_code_btn")} · ${seconds}s`
+              : t("resend_code_btn")}
           </Text>
         </Pressable>
       </View>
@@ -140,6 +141,8 @@ const styles = StyleSheet.create({
   btn: { backgroundColor: colors.brandPrimary, paddingVertical: 16, borderRadius: radius.lg, alignItems: "center", marginTop: spacing.xl },
   btnText: { color: colors.onBrandPrimary, fontSize: 17, fontWeight: "700" },
   err: { color: colors.error, marginTop: spacing.md, textAlign: "center" },
-  link: { marginTop: spacing.lg, alignItems: "center", paddingVertical: spacing.sm },
+  dev: { color: colors.info, marginTop: spacing.md, textAlign: "center", fontWeight: "600" },
+  link: { marginTop: spacing.lg, flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center", paddingVertical: spacing.sm },
+  linkDisabled: { opacity: 0.6 },
   linkText: { color: colors.brandPrimary, fontWeight: "700", fontSize: 14 },
 });
