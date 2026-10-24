@@ -6,10 +6,11 @@ import {
 import { useRouter, Redirect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
-import { getAuth, signInWithPhoneNumber } from "@react-native-firebase/auth";
+import { api } from "@/src/api";
 import { useLang } from "@/src/i18n";
 import { useAuth } from "@/src/auth-context";
-import { setPhoneConfirmation, toE164, isValidIndianMobile, firebaseAuthErrorMessage } from "@/src/phone-auth";
+import { translateApiError } from "@/src/errors";
+import { isValidIndianMobile } from "@/src/phone-auth";
 import { colors, spacing, radius } from "@/src/theme";
 
 export default function PhoneLoginScreen() {
@@ -33,14 +34,18 @@ export default function PhoneLoginScreen() {
     }
     setSending(true);
     try {
-      const confirmation = await signInWithPhoneNumber(getAuth(), toE164(digits));
-      setPhoneConfirmation(confirmation);
+      const res = await api.sendPhoneOtp(digits);
       router.push({
         pathname: "/phone-verify",
-        params: { phone: digits, name: name.trim() },
+        params: {
+          phone: digits,
+          name: name.trim(),
+          devOtp: res?.dev_otp || "",
+          resendAfter: String(res?.resend_after ?? 60),
+        },
       });
     } catch (e: any) {
-      setErr(firebaseAuthErrorMessage(e, t));
+      setErr(translateApiError(e, t));
     } finally {
       setSending(false);
     }
@@ -82,6 +87,7 @@ export default function PhoneLoginScreen() {
             placeholderTextColor={colors.muted}
           />
         </View>
+        <Text style={styles.hint}>{t("phone_hint")}</Text>
 
         <Text style={styles.label}>{t("your_name_label")}</Text>
         <TextInput
@@ -101,7 +107,7 @@ export default function PhoneLoginScreen() {
             <ActivityIndicator color={colors.onBrandPrimary} />
           ) : (
             <>
-              <MaterialDesignIcons name="whatsapp" size={18} color={colors.onBrandPrimary} />
+              <MaterialDesignIcons name="message-text" size={18} color={colors.onBrandPrimary} />
               <Text style={styles.btnText}>{t("send_code_btn")}</Text>
             </>
           )}
@@ -112,9 +118,7 @@ export default function PhoneLoginScreen() {
           onPress={() => router.replace("/login")}
           style={styles.link}
         >
-          <Text style={styles.linkText}>
-            {t("use_email_instead")}
-          </Text>
+          <Text style={styles.linkText}>{t("use_email_instead")}</Text>
         </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -146,6 +150,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.brandPrimary, paddingVertical: 16, borderRadius: radius.lg, marginTop: spacing.xl,
   },
   btnText: { color: colors.onBrandPrimary, fontSize: 17, fontWeight: "700" },
+  hint: { fontSize: 12, color: colors.muted, marginTop: 6, lineHeight: 16 },
   err: { color: colors.error, marginTop: spacing.md, textAlign: "center" },
   link: { marginTop: spacing.lg, alignItems: "center", paddingVertical: spacing.sm },
   linkText: { color: colors.brandPrimary, fontSize: 14, fontWeight: "700" },
