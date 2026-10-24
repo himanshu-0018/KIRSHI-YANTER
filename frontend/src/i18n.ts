@@ -248,6 +248,7 @@ const STRINGS = {
     phone_login_sub: "We'll send a 6-digit code by SMS",
     phone_number_label: "Mobile number",
     phone_placeholder: "10-digit number",
+    phone_hint: "Enter only your 10-digit number — +91 is added automatically.",
     your_name_label: "Your name (only for new accounts)",
     send_code_btn: "Send code",
     use_email_instead: "Use email instead",
@@ -263,6 +264,8 @@ const STRINGS = {
     err_too_many_requests: "Too many attempts. Please try again later.",
     err_sms_quota: "SMS limit reached for today. Please try again tomorrow.",
     err_app_not_authorized: "This app build is not authorised for phone login. Please install the latest version.",
+    err_phone_unavailable: "Phone login is temporarily unavailable. Please sign in with email.",
+    err_sms_failed: "Could not send the SMS. Please try again.",
 
     // ---- error / system messages (also used by translateApiError) ----
     min_photos_error: "Please add at least 4 photos to post your ad",
@@ -530,6 +533,7 @@ const STRINGS = {
     phone_login_sub: "हम SMS पर 6 नंबर का कोड भेजेंगे",
     phone_number_label: "मोबाइल नंबर",
     phone_placeholder: "10 नंबर का मोबाइल",
+    phone_hint: "सिर्फ़ अपना 10 नंबर का मोबाइल डालें — +91 हम खुद जोड़ देंगे।",
     your_name_label: "आपका नाम (सिर्फ़ नए खाते के लिए)",
     send_code_btn: "कोड भेजें",
     use_email_instead: "ईमेल से लॉगिन करें",
@@ -545,6 +549,8 @@ const STRINGS = {
     err_too_many_requests: "बहुत ज़्यादा कोशिशें। कृपया थोड़ी देर बाद कोशिश करें।",
     err_sms_quota: "आज की SMS सीमा पूरी हो गई है। कृपया कल कोशिश करें।",
     err_app_not_authorized: "ऐप का यह वर्ज़न फ़ोन लॉगिन के लिए अधिकृत नहीं है। कृपया नया वर्ज़न इंस्टॉल करें।",
+    err_phone_unavailable: "फ़ोन से लॉगिन अभी उपलब्ध नहीं है। कृपया ईमेल से लॉगिन करें।",
+    err_sms_failed: "SMS नहीं भेजा जा सका। कृपया दोबारा कोशिश करें।",
 
     // ---- error / system messages (also used by translateApiError) ----
     min_photos_error: "विज्ञापन डालने के लिए कम से कम 4 फ़ोटो जोड़ें",
