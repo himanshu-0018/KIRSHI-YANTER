@@ -26,6 +26,9 @@ const SERVER_ERROR_KEYS: { match: RegExp; key: StringKey }[] = [
   { match: /no devices registered/i, key: "err_no_devices" },
   { match: /no registered device for this admin/i, key: "err_no_admin_device" },
   { match: /fcm rejected/i, key: "err_push_failed" },
+  { match: /valid 10-digit mobile/i, key: "phone_invalid" },
+  { match: /please wait .* before requesting/i, key: "err_too_many_requests" },
+  { match: /could not send the code/i, key: "err_sms_failed" },
 ];
 
 /**
