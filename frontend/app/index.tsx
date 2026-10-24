@@ -17,7 +17,11 @@ export default function Index() {
         router.replace("/language");
         return;
       }
-      if (user) router.replace("/(tabs)");
+      if (user) {
+        if (user.profile_completed === false) { router.replace("/complete-profile"); return; }
+        router.replace("/(tabs)");
+        return;
+      }
       else router.replace("/phone-login");
     })();
   }, [loading, user, router]);
