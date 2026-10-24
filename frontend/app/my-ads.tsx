@@ -30,7 +30,7 @@ export default function MyAdsPage() {
     return <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface }}><ActivityIndicator color={colors.brandPrimary} /></View>;
   }
   if (!user) {
-    router.replace("/login");
+    router.replace("/phone-login");
     return null;
   }
 
