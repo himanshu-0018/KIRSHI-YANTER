@@ -39,7 +39,7 @@ export default function NotificationsScreen() {
   }, [user, qc]);
 
   if (!user) {
-    router.replace("/login");
+    router.replace("/phone-login");
     return null;
   }
 
