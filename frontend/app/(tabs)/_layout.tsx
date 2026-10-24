@@ -20,7 +20,9 @@ export default function TabsLayout() {
   const unread = unreadQ.data?.count ?? 0;
 
   // Not signed in — bounce to login (and keep them out of tabs via back button).
-  if (!loading && !user) return <Redirect href="/login" />;
+  if (!loading && !user) return <Redirect href="/phone-login" />;
+  // Brand-new accounts must finish their profile before they can use the app.
+  if (!loading && user && user.profile_completed === false) return <Redirect href="/complete-profile" />;
 
   return (
     <Tabs
