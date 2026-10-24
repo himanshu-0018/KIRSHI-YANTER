@@ -9,7 +9,19 @@ import React, {
 import { AppState, type AppStateStatus } from "react-native";
 import { api, getToken, clearToken, isAuthError } from "./api";
 
-type User = { user_id: string; name: string; mobile: string; email: string; role: string } | null;
+type User = {
+  user_id: string;
+  name: string;
+  mobile: string;
+  email: string;
+  role: string;
+  first_name?: string;
+  last_name?: string;
+  avatar?: string | null;
+  address?: string | null;
+  zip_code?: string | null;
+  profile_completed?: boolean;
+} | null;
 
 const AuthCtx = createContext<{
   user: User;
