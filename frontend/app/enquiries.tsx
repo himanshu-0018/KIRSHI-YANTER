@@ -45,7 +45,7 @@ export default function EnquiriesScreen() {
     return (
       <View style={[styles.center, { paddingTop: insets.top + spacing.xl }]}>
         <Text style={styles.hint}>{t("login_to_messages")}</Text>
-        <Pressable testID="threads-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+        <Pressable testID="threads-goto-login" style={styles.btn} onPress={() => router.push("/phone-login")}>
           <Text style={styles.btnText}>{t("login")}</Text>
         </Pressable>
       </View>
