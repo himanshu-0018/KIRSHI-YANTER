@@ -15,7 +15,7 @@ export default function LanguageScreen() {
   const choose = async (l: Lang) => {
     setLang(l);
     await AsyncStorage.setItem("ky_lang_seen", "1");
-    router.replace("/login");
+    router.replace("/phone-login");
   };
 
   return (
