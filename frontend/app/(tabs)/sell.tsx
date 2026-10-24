@@ -136,7 +136,7 @@ export default function SellScreen() {
     return (
       <View style={[styles.c, { paddingTop: insets.top + spacing.xl, alignItems: "center" }]}>
         <Text style={styles.hint}>{t("please_login_post")}</Text>
-        <Pressable testID="sell-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+        <Pressable testID="sell-goto-login" style={styles.btn} onPress={() => router.push("/phone-login")}>
           <Text style={styles.btnText}>{t("login")}</Text>
         </Pressable>
       </View>
