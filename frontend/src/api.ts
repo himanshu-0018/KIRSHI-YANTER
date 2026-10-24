@@ -122,11 +122,17 @@ export const api = {
   },
   login: (email: string) =>
     request<any>("/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
-  /** Phone sign-in: exchange a Firebase ID token for our own long-lived JWT. */
-  authFirebase: (id_token: string, name?: string) =>
-    request<{ access_token: string; user: any }>("/auth/firebase", {
+  /** Phone sign-in: ask the backend to SMS a 6-digit code. */
+  sendPhoneOtp: (mobile: string) =>
+    request<{ message: string; sent: boolean; dev_otp?: string; resend_after?: number }>("/auth/phone/otp", {
       method: "POST",
-      body: JSON.stringify({ id_token, name }),
+      body: JSON.stringify({ mobile }),
+    }),
+  /** Phone sign-in: verify the SMS code, returns our long-lived JWT. */
+  verifyPhoneOtp: (mobile: string, otp: string, name?: string) =>
+    request<{ access_token: string; user: any }>("/auth/phone/verify", {
+      method: "POST",
+      body: JSON.stringify({ mobile, otp, name }),
     }),
   resendOtp: (email: string) => request("/auth/resend-otp", { method: "POST", body: JSON.stringify({ email }) }),
   me: () => request("/auth/me", { auth: true }),
