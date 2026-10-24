@@ -34,6 +34,12 @@ export default function ListingDetail() {
 
   const q = useQuery({ queryKey: ["listing", id], queryFn: () => api.getListing(String(id)) });
   const settingsQ = useQuery({ queryKey: ["settings"], queryFn: api.getSettings });
+  const ownerId = q.data?.owner_id;
+  const sellerQ = useQuery({
+    queryKey: ["seller", ownerId],
+    queryFn: () => api.sellerProfile(String(ownerId)),
+    enabled: !!ownerId,
+  });
   const showLocation = settingsQ.data?.show_location !== false;
 
   const l0 = q.data;
@@ -72,7 +78,7 @@ export default function ListingDetail() {
   };
 
   const sendRequest = async (channel: "call" | "whatsapp") => {
-    if (!user) { router.push("/login"); return; }
+    if (!user) { router.push("/phone-login"); return; }
     setRequesting(channel);
     try {
       await api.createContactRequest(String(id), channel);
@@ -212,13 +218,55 @@ export default function ListingDetail() {
             ))}
           </View>
 
-          <Text style={styles.sec}>{t("seller_details")}</Text>
+          <Text style={styles.sec}>{t("about_seller")}</Text>
           <View style={styles.seller}>
-            <View style={styles.sellerAvatar}><Text style={{ color: "#FFF", fontWeight: "800", fontSize: 18 }}>{l.seller_name?.[0]?.toUpperCase()}</Text></View>
-            <View>
-              <Text style={styles.sellerName}>{l.seller_name}</Text>
-              <Text style={styles.sellerType}>{sellerTypeLabel}</Text>
+            <View style={styles.sellerTop}>
+              {sellerQ.data?.avatar ? (
+                <Image source={{ uri: fileUrl(sellerQ.data.avatar) }} style={styles.sellerAvatarImg} />
+              ) : (
+                <View style={styles.sellerAvatar}>
+                  <Text style={{ color: "#FFF", fontWeight: "800", fontSize: 18 }}>
+                    {(sellerQ.data?.name || l.seller_name || "?").charAt(0).toUpperCase()}
+                  </Text>
+                </View>
+              )}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sellerName} numberOfLines={1}>
+                  {sellerQ.data?.name || l.seller_name}
+                </Text>
+                <Text style={styles.sellerType}>{sellerTypeLabel}</Text>
+                {showLocation && !!(sellerQ.data?.village || sellerQ.data?.district) && (
+                  <Text style={styles.sellerArea} numberOfLines={1}>
+                    📍 {[sellerQ.data?.village, sellerQ.data?.district].filter(Boolean).join(", ")}
+                  </Text>
+                )}
+              </View>
+              <Pressable
+                testID="seller-open"
+                onPress={() => router.push({ pathname: "/seller/[id]", params: { id: String(l.owner_id) } })}
+                style={styles.sellerMore}
+              >
+                <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+              </Pressable>
             </View>
+
+            {/* stats: contact details are never shown here */}
+            <Pressable
+              testID="seller-deals-stat"
+              style={styles.sellerStats}
+              onPress={() => router.push({ pathname: "/seller/[id]", params: { id: String(l.owner_id) } })}
+            >
+              <View style={styles.statCell}>
+                <Text style={styles.statNum}>{sellerQ.data?.total_deals ?? 0}</Text>
+                <Text style={styles.statLabel}>{t("deals_published")}</Text>
+              </View>
+              <View style={styles.statDivider} />
+              <View style={styles.statCell}>
+                <Text style={styles.statNum}>{sellerQ.data?.active_listings ?? 0}</Text>
+                <Text style={styles.statLabel}>{t("active_listings")}</Text>
+              </View>
+              <MaterialDesignIcons name="chart-box-outline" size={18} color={colors.brandPrimary} />
+            </Pressable>
           </View>
         </View>
       </ScrollView>
@@ -228,7 +276,7 @@ export default function ListingDetail() {
           <Pressable
             testID="chat-btn"
             onPress={async () => {
-              if (!user) { router.push("/login"); return; }
+              if (!user) { router.push("/phone-login"); return; }
               try {
                 const th = await api.startThread(String(id));
                 router.push({ pathname: "/chat/[id]", params: { id: th.enquiry_id } });
@@ -279,7 +327,16 @@ const styles = StyleSheet.create({
   specCell: { width: "48%", backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm },
   specKey: { fontSize: 11, color: colors.muted, textTransform: "capitalize" },
   specVal: { fontSize: 14, fontWeight: "700", color: colors.onSurface, marginTop: 2 },
-  seller: { flexDirection: "row", alignItems: "center", gap: spacing.md, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.md },
+  seller: { backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.md },
+  sellerTop: { flexDirection: "row", alignItems: "center", gap: spacing.md },
+  sellerMore: { padding: 4 },
+  sellerArea: { fontSize: 12, color: colors.muted, marginTop: 3 },
+  sellerStats: { flexDirection: "row", alignItems: "center", marginTop: spacing.md, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.divider, gap: spacing.md },
+  statCell: { alignItems: "center", minWidth: 92 },
+  statNum: { fontSize: 18, fontWeight: "800", color: colors.brandPrimary },
+  statLabel: { fontSize: 11, color: colors.muted, marginTop: 1 },
+  statDivider: { width: 1, height: 26, backgroundColor: colors.divider },
+  sellerAvatarImg: { width: 48, height: 48, borderRadius: 24 },
   sellerAvatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.brandSecondary, alignItems: "center", justifyContent: "center" },
   sellerName: { fontSize: 16, fontWeight: "700", color: colors.onSurface },
   sellerType: { fontSize: 12, color: colors.muted, marginTop: 2 },
