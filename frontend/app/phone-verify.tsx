@@ -46,7 +46,9 @@ export default function PhoneVerifyScreen() {
       const res = await api.verifyPhoneOtp(String(phone), code, name ? String(name) : undefined);
       if (res?.access_token) await setToken(res.access_token);
       await refresh();
-      router.replace("/(tabs)");
+      // First-time users go straight to profile setup, not the dashboard.
+      const done = res?.user?.profile_completed === true;
+      router.replace(done ? "/(tabs)" : "/complete-profile");
     } catch (e: any) {
       setErr(translateApiError(e, t));
     } finally {
