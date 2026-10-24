@@ -211,11 +211,31 @@ function UsersTab() {
   const insets = useSafeAreaInsets();
   const qc = useQueryClient();
   const { t } = useLang();
+  const toast = useToast();
+  const { confirm } = useConfirm();
   const [search, setSearch] = useState("");
   const q = useQuery({ queryKey: ["admin-users", search], queryFn: () => api.adminUsers(search || undefined) });
 
   const toggleBan = async (uid: string) => {
     try { await api.adminToggleBan(uid); qc.invalidateQueries({ queryKey: ["admin-users"] }); } catch {}
+  };
+
+  const removeUser = async (uid: string, name: string) => {
+    const ok = await confirm({
+      title: t("confirm_delete_account_title"),
+      message: `${name}\n\n${t("confirm_delete_account_msg")}`,
+      confirmLabel: t("delete"),
+      cancelLabel: t("cancel"),
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await api.adminDeleteUser(uid);
+      qc.invalidateQueries({ queryKey: ["admin-users"] });
+      toast.show(t("account_deleted"), "success");
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    }
   };
 
   return (
@@ -246,13 +266,23 @@ function UsersTab() {
               <Text style={styles.rowSub}>{item.mobile}</Text>
             </View>
             {item.role !== "admin" && (
-              <Pressable
-                testID={`ban-${item.user_id}`}
-                onPress={() => toggleBan(item.user_id)}
-                style={[styles.actionBtn, { backgroundColor: item.is_banned ? colors.success : colors.error }]}
-              >
-                <Text style={styles.actionText}>{item.is_banned ? t("unban") : t("ban")}</Text>
-              </Pressable>
+              <View style={styles.userActions}>
+                <Pressable
+                  testID={`ban-${item.user_id}`}
+                  onPress={() => toggleBan(item.user_id)}
+                  style={[styles.actionBtn, { backgroundColor: item.is_banned ? colors.success : colors.error }]}
+                >
+                  <Text style={styles.actionText}>{item.is_banned ? t("unban") : t("ban")}</Text>
+                </Pressable>
+                <Pressable
+                  testID={`delete-user-${item.user_id}`}
+                  onPress={() => removeUser(item.user_id, item.name || item.email || "")}
+                  style={[styles.actionBtn, styles.deleteUserBtn]}
+                  hitSlop={6}
+                >
+                  <MaterialDesignIcons name="account-remove-outline" size={16} color="#FFF" />
+                </Pressable>
+              </View>
             )}
           </View>
         )}
@@ -780,6 +810,8 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 8 },
   actionBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.sm },
   actionText: { color: "#FFF", fontWeight: "700", fontSize: 12 },
+  userActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+  deleteUserBtn: { backgroundColor: "#7A1F14", paddingHorizontal: 10 },
   adminTag: { color: colors.brandSecondary, fontSize: 10, fontWeight: "800" },
   banTag: { color: colors.error, fontSize: 10, fontWeight: "800" },
   searchWrap: { flexDirection: "row", alignItems: "center", backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 12, gap: 6 },
