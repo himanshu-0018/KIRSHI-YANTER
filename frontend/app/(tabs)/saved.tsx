@@ -36,7 +36,7 @@ export default function SavedScreen() {
     return (
       <View style={[styles.c, { paddingTop: insets.top + spacing.xl, alignItems: "center" }]}>
         <Text style={styles.hint}>{t("login_to_saved")}</Text>
-        <Pressable testID="saved-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+        <Pressable testID="saved-goto-login" style={styles.btn} onPress={() => router.push("/phone-login")}>
           <Text style={styles.btnText}>{t("login")}</Text>
         </Pressable>
       </View>
