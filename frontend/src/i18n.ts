@@ -269,6 +269,7 @@ const STRINGS = {
 
     // ---- profile onboarding + seller profile + account deletion ----
     complete_profile_title: "Complete your profile",
+    edit_profile: "Edit profile",
     complete_profile_sub: "Buyers trust sellers they know. Your mobile number is never shown publicly.",
     profile_photo_hint: "Add a profile photo (optional)",
     first_name_label: "First name",
@@ -580,6 +581,7 @@ const STRINGS = {
 
     // ---- profile onboarding + seller profile + account deletion ----
     complete_profile_title: "अपनी प्रोफ़ाइल पूरी करें",
+    edit_profile: "प्रोफ़ाइल बदलें",
     complete_profile_sub: "जिन विक्रेताओं को लोग जानते हैं, उन पर भरोसा करते हैं। आपका मोबाइल नंबर कभी सार्वजनिक नहीं दिखेगा।",
     profile_photo_hint: "प्रोफ़ाइल फ़ोटो जोड़ें (ज़रूरी नहीं)",
     first_name_label: "पहला नाम",
