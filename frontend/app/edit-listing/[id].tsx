@@ -50,7 +50,7 @@ export default function EditListingScreen() {
   if (authLoading) {
     return <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface }}><ActivityIndicator color={colors.brandPrimary} /></View>;
   }
-  if (!user) { router.replace("/login"); return null; }
+  if (!user) { router.replace("/phone-login"); return null; }
 
   const uploadAssets = async (assets: ImagePicker.ImagePickerAsset[]) => {
     setUploading(true); setErr("");
