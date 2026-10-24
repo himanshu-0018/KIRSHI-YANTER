@@ -19,7 +19,6 @@ export default function PhoneLoginScreen() {
   const { t } = useLang();
   const { user, loading } = useAuth();
   const [phone, setPhone] = useState("");
-  const [name, setName] = useState("");
   const [err, setErr] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -39,7 +38,6 @@ export default function PhoneLoginScreen() {
         pathname: "/phone-verify",
         params: {
           phone: digits,
-          name: name.trim(),
           devOtp: res?.dev_otp || "",
           resendAfter: String(res?.resend_after ?? 60),
         },
@@ -89,17 +87,6 @@ export default function PhoneLoginScreen() {
         </View>
         <Text style={styles.hint}>{t("phone_hint")}</Text>
 
-        <Text style={styles.label}>{t("your_name_label")}</Text>
-        <TextInput
-          testID="phone-name-input"
-          style={styles.input}
-          value={name}
-          onChangeText={setName}
-          maxLength={100}
-          placeholder={t("name")}
-          placeholderTextColor={colors.muted}
-        />
-
         {err ? <Text testID="phone-error" style={styles.err}>{err}</Text> : null}
 
         <Pressable testID="phone-send-btn" style={styles.btn} onPress={send} disabled={sending}>
@@ -111,14 +98,6 @@ export default function PhoneLoginScreen() {
               <Text style={styles.btnText}>{t("send_code_btn")}</Text>
             </>
           )}
-        </Pressable>
-
-        <Pressable
-          testID="phone-use-email"
-          onPress={() => router.replace("/login")}
-          style={styles.link}
-        >
-          <Text style={styles.linkText}>{t("use_email_instead")}</Text>
         </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
