@@ -1,10 +1,10 @@
 import React from "react";
-import { View, Text, StyleSheet, Pressable, ScrollView } from "react-native";
+import { View, Text, StyleSheet, Pressable, ScrollView, Image } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
-import { api } from "@/src/api";
+import { api, fileUrl } from "@/src/api";
 import { useAuth } from "@/src/auth-context";
 import { useLang } from "@/src/i18n";
 import { colors, spacing, radius } from "@/src/theme";
@@ -25,14 +25,14 @@ export default function ProfileScreen() {
 
   const onLogout = async () => {
     await logout();
-    router.replace("/login");
+    router.replace("/phone-login");
   };
 
   if (!user) {
     return (
       <View style={[styles.c, { paddingTop: insets.top + spacing.xl, alignItems: "center" }]}>
         <Text style={styles.hint}>{t("login_to_profile")}</Text>
-        <Pressable testID="profile-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+        <Pressable testID="profile-goto-login" style={styles.btn} onPress={() => router.push("/phone-login")}>
           <Text style={styles.btnText}>{t("login")}</Text>
         </Pressable>
       </View>
@@ -44,14 +44,28 @@ export default function ProfileScreen() {
       <Text style={styles.title}>{t("account")}</Text>
 
       <View style={styles.card}>
-        <View style={styles.avatar}>
-          <Text style={{ fontSize: 32, color: colors.onBrandPrimary, fontWeight: "800" }}>{user.name?.[0]?.toUpperCase()}</Text>
-        </View>
-        <Text style={styles.name}>{user.name}</Text>
-        <Text style={styles.email}>{user.email}</Text>
+        {user.avatar ? (
+          <Image source={{ uri: fileUrl(user.avatar) }} style={styles.avatarImg} />
+        ) : (
+          <View style={styles.avatar}>
+            <Text style={{ fontSize: 32, color: colors.onBrandPrimary, fontWeight: "800" }}>
+              {(user.name || "?").charAt(0).toUpperCase()}
+            </Text>
+          </View>
+        )}
+        <Text style={styles.name}>{user.name || `${user.first_name || ""} ${user.last_name || ""}`.trim()}</Text>
+        {!!user.email && !user.email.endsWith("@phone.krishiyanter.app") && (
+          <Text style={styles.email}>{user.email}</Text>
+        )}
         <Text style={styles.mobile}>{user.mobile}</Text>
         {user.role === "admin" && <View style={styles.badge}><Text style={styles.badgeText}>ADMIN</Text></View>}
       </View>
+
+      <Pressable testID="goto-edit-profile" style={styles.row} onPress={() => router.push("/complete-profile")}>
+        <MaterialDesignIcons name="account-edit" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("edit_profile")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
 
       <Pressable testID="goto-my-ads" style={styles.row} onPress={() => router.push("/my-ads")}>
         <MaterialDesignIcons name="format-list-bulleted" size={22} color={colors.brandPrimary} />
@@ -107,6 +121,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 24, fontWeight: "800", color: colors.onSurface, marginBottom: spacing.lg },
   card: { backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.xl, alignItems: "center" },
   avatar: { width: 76, height: 76, borderRadius: 38, backgroundColor: colors.brandPrimary, alignItems: "center", justifyContent: "center", marginBottom: spacing.md },
+  avatarImg: { width: 76, height: 76, borderRadius: 38, marginBottom: spacing.md, backgroundColor: colors.surfaceTertiary },
   name: { fontSize: 20, fontWeight: "800", color: colors.onSurface },
   email: { fontSize: 14, color: colors.muted, marginTop: 4 },
   mobile: { fontSize: 14, color: colors.muted, marginTop: 2 },
