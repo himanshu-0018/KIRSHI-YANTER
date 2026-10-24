@@ -1137,6 +1137,43 @@ async def phone_send_otp(body: PhoneOtpIn):
     return resp
 
 
+def _delete_object_sync(path: str) -> bool:
+    if not r2_client:
+        dest = LOCAL_STORAGE_DIR / path
+        try:
+            dest.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+    r2_client.delete_object(Bucket=R2_BUCKET, Key=path)
+    return True
+
+
+async def delete_stored_file(path: Optional[str]) -> bool:
+    """Remove one uploaded file from storage and its tracking row. Never raises."""
+    if not path or path.startswith("http"):
+        return False
+    try:
+        ok = await run_in_threadpool(_delete_object_sync, path)
+    except Exception as e:
+        logger.warning(f"could not delete stored file {path}: {e}")
+        return False
+    await db.uploads.delete_many({"path": path})
+    return ok
+
+
+async def delete_user_uploads(user_id: str) -> int:
+    """Delete every file this user uploaded: avatar plus all listing photos."""
+    paths = [
+        d["path"] async for d in db.uploads.find({"owner_id": user_id}, {"_id": 0, "path": 1})
+    ]
+    removed = 0
+    for path in paths:
+        if await delete_stored_file(path):
+            removed += 1
+    return removed
+
+
 class ProfileIn(BaseModel):
     first_name: str = Field(min_length=1, max_length=50)
     last_name: str = Field(min_length=1, max_length=50)
@@ -1179,7 +1216,11 @@ async def update_profile(body: ProfileIn, user=Depends(current_user)):
             raise HTTPException(409, "This email is already in use")
         updates["email"] = email
 
+    previous_avatar = user.get("avatar")
     await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
+    # Replacing or removing the photo should not leave the old file in storage.
+    if body.avatar is not None and previous_avatar and previous_avatar != updates.get("avatar"):
+        await delete_stored_file(previous_avatar)
     return await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0, "password_hash": 0})
 
 
@@ -1834,6 +1875,9 @@ async def admin_delete_user(user_id: str, admin=Depends(admin_only)):
     if target.get("mobile"):
         removed["pending_otps"] = (await db.phone_otps.delete_many(
             {"mobile": target["mobile"]})).deleted_count
+
+    # Files live in R2 (or local disk); remove every one this user uploaded.
+    removed["files"] = await delete_user_uploads(user_id)
 
     await db.users.delete_one({"user_id": user_id})
     logger.info(
