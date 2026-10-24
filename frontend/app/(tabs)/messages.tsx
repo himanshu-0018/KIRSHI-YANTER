@@ -43,7 +43,7 @@ export default function MessagesScreen() {
         </View>
         <View style={styles.center}>
           <Text style={styles.hint}>{t("login_to_messages")}</Text>
-          <Pressable testID="threads-goto-login" style={styles.btn} onPress={() => router.push("/login")}>
+          <Pressable testID="threads-goto-login" style={styles.btn} onPress={() => router.push("/phone-login")}>
             <Text style={styles.btnText}>{t("login")}</Text>
           </Pressable>
         </View>
