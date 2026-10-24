@@ -36,6 +36,9 @@ export default function CompleteProfileScreen() {
 
   if (!loading && !user) return <Redirect href="/phone-login" />;
 
+  // Same screen serves onboarding and later edits.
+  const isEdit = user?.profile_completed === true;
+
   const pickAvatar = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) { setErr(t("permission_gallery")); return; }
@@ -70,7 +73,8 @@ export default function CompleteProfileScreen() {
       });
       await refresh();
       toast.show(t("profile_saved"), "success");
-      router.replace("/(tabs)");
+      if (isEdit) router.back();
+      else router.replace("/(tabs)");
     } catch (e: any) {
       setErr(translateApiError(e, t));
     } finally { setSaving(false); }
@@ -85,7 +89,12 @@ export default function CompleteProfileScreen() {
         contentContainerStyle={[styles.c, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + 120 }]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.title}>{t("complete_profile_title")}</Text>
+        {isEdit && (
+          <Pressable testID="profile-edit-back" onPress={() => router.back()} style={{ marginBottom: spacing.md }}>
+            <Text style={{ color: colors.brandPrimary, fontSize: 16 }}>← {t("back")}</Text>
+          </Pressable>
+        )}
+        <Text style={styles.title}>{isEdit ? t("edit_profile") : t("complete_profile_title")}</Text>
         <Text style={styles.sub}>{t("complete_profile_sub")}</Text>
 
         {/* avatar */}
@@ -150,7 +159,7 @@ export default function CompleteProfileScreen() {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + spacing.sm }]}>
         <Pressable testID="profile-save-btn" style={styles.btn} onPress={save} disabled={saving}>
-          {saving ? <ActivityIndicator color={colors.onBrandPrimary} /> : <Text style={styles.btnText}>{t("save_and_continue")}</Text>}
+          {saving ? <ActivityIndicator color={colors.onBrandPrimary} /> : <Text style={styles.btnText}>{isEdit ? t("save_changes") : t("save_and_continue")}</Text>}
         </Pressable>
       </View>
     </KeyboardAvoidingView>
