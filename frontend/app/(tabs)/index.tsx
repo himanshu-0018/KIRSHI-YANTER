@@ -1,5 +1,6 @@
-import React, { useCallback, useState } from "react";
-import { View, Text, StyleSheet, FlatList, Pressable, TextInput, ScrollView, Image, RefreshControl, ActivityIndicator } from "react-native";
+import React, { useCallback, useMemo, useState } from "react";
+import { View, Text, StyleSheet, FlatList, Pressable, TextInput, ScrollView, RefreshControl, ActivityIndicator } from "react-native";
+import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useQuery } from "@tanstack/react-query";
@@ -9,6 +10,7 @@ import { colors, spacing, radius } from "@/src/theme";
 import { useLang } from "@/src/i18n";
 import { useFavorites } from "@/src/favorites-context";
 import { useAuth } from "@/src/auth-context";
+import { useDebounced } from "@/src/use-debounced";
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
@@ -18,6 +20,8 @@ export default function HomeScreen() {
   const { isFav, toggle } = useFavorites();
   const [category, setCategory] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  // The input updates immediately; the API is only asked once typing pauses.
+  const query = useDebounced(search, 350);
 
   const catsQ = useQuery({ queryKey: ["categories"], queryFn: api.categories });
   const settingsQ = useQuery({ queryKey: ["settings"], queryFn: api.getSettings });
@@ -30,13 +34,13 @@ export default function HomeScreen() {
   });
   const notifCount = notifQ.data?.count ?? 0;
   const listingsQ = useQuery({
-    queryKey: ["listings", category, search],
-    queryFn: () => api.listings({ category: category || undefined, q: search || undefined }),
+    queryKey: ["listings", category, query],
+    queryFn: () => api.listings({ category: category || undefined, q: query || undefined }),
   });
 
   const onRefresh = useCallback(() => { listingsQ.refetch(); catsQ.refetch(); }, [listingsQ, catsQ]);
 
-  const header = (
+  const header = useMemo(() => (
     <View>
       <View style={[styles.topBar, { paddingTop: insets.top + spacing.sm }]}>
         <View>
@@ -90,7 +94,7 @@ export default function HomeScreen() {
             style={[styles.chip, category === c.key && styles.chipActive]}
           >
             {c.image ? (
-              <Image source={{ uri: fileUrl(c.image) }} style={styles.chipImg} />
+              <Image source={{ uri: fileUrl(c.image) }} style={styles.chipImg} contentFit="cover" cachePolicy="memory-disk" recyclingKey={c.key} />
             ) : (
               <Text style={styles.chipEmoji}>{c.emoji}</Text>
             )}
@@ -103,58 +107,40 @@ export default function HomeScreen() {
 
       <Text style={styles.sectionTitle}>{t("latest_listings")}</Text>
     </View>
-  );
+  ), [insets.top, t, lang, user, notifCount, category, search, catsQ.data, showLocation]);
 
-  const renderItem = ({ item }: any) => {
-    const photo = item.photos?.[0];
-    const fav = isFav(item.listing_id);
-    return (
-      <Pressable
-        testID={`listing-card-${item.listing_id}`}
-        style={styles.card}
-        onPress={() => router.push({ pathname: "/listing/[id]", params: { id: item.listing_id } })}
-      >
-        <View>
-          {photo ? (
-            <Image source={{ uri: fileUrl(photo) }} style={styles.cardImg} />
-          ) : (
-            <View style={[styles.cardImg, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}>
-              <Text style={{ fontSize: 44 }}>🚜</Text>
-            </View>
-          )}
-          {user && (
-            <Pressable
-              testID={`fav-${item.listing_id}`}
-              onPress={(e) => { e.stopPropagation?.(); toggle(item.listing_id); }}
-              style={styles.heartBtn}
-              hitSlop={8}
-            >
-              <MaterialDesignIcons name={fav ? "heart" : "heart-outline"} size={20} color={fav ? colors.error : "#FFF"} />
-            </Pressable>
-          )}
-        </View>
-        <View style={styles.cardBody}>
-          <Text style={styles.cardPrice} numberOfLines={1}>₹ {Number(item.price).toLocaleString("en-IN")}</Text>
-          <Text style={styles.cardTitle} numberOfLines={2}>{item.title}</Text>
-          {showLocation && (
-            <View style={styles.cardLoc}>
-              <MaterialDesignIcons name="map-marker" size={12} color={colors.muted} />
-              <Text style={styles.cardLocText} numberOfLines={1}>{item.village}, {item.district}</Text>
-            </View>
-          )}
-        </View>
-      </Pressable>
-    );
-  };
+  const openListing = useCallback(
+    (id: string) => router.push({ pathname: "/listing/[id]", params: { id } }),
+    [router],
+  );
+  const keyExtractor = useCallback((it: any) => it.listing_id, []);
+
+  const renderItem = useCallback(
+    ({ item }: any) => (
+      <ListingCard
+        item={item}
+        fav={isFav(item.listing_id)}
+        showHeart={!!user}
+        showLocation={showLocation}
+        onOpen={openListing}
+        onToggleFav={toggle}
+      />
+    ),
+    [isFav, user, showLocation, openListing, toggle],
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       <FlatList
         testID="home-listings"
         data={listingsQ.data || []}
-        keyExtractor={(it) => it.listing_id}
+        keyExtractor={keyExtractor}
         renderItem={renderItem}
         numColumns={2}
+        initialNumToRender={6}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={50}
+        windowSize={7}
         columnWrapperStyle={{ gap: spacing.md, paddingHorizontal: spacing.lg }}
         contentContainerStyle={{ paddingBottom: insets.bottom + 100, gap: spacing.md }}
         ListHeaderComponent={header}
@@ -182,6 +168,62 @@ export default function HomeScreen() {
     </View>
   );
 }
+
+
+/** One listing tile. Memoised so changing a favourite - or typing in the search
+ *  box - only re-renders the tile that actually changed. */
+const ListingCard = React.memo(function ListingCard({
+  item, fav, showHeart, showLocation, onOpen, onToggleFav,
+}: {
+  item: any; fav: boolean; showHeart: boolean; showLocation: boolean;
+  onOpen: (id: string) => void; onToggleFav: (id: string) => void;
+}) {
+  const photo = item.photos?.[0];
+  return (
+    <Pressable
+      testID={`listing-card-${item.listing_id}`}
+      style={styles.card}
+      onPress={() => onOpen(item.listing_id)}
+    >
+      <View>
+        {photo ? (
+          <Image
+            source={{ uri: fileUrl(photo) }}
+            style={styles.cardImg}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={120}
+            recyclingKey={item.listing_id}
+          />
+        ) : (
+          <View style={[styles.cardImg, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}>
+            <Text style={{ fontSize: 44 }}>🚜</Text>
+          </View>
+        )}
+        {showHeart && (
+          <Pressable
+            testID={`fav-${item.listing_id}`}
+            onPress={(e) => { e.stopPropagation?.(); onToggleFav(item.listing_id); }}
+            style={styles.heartBtn}
+            hitSlop={8}
+          >
+            <MaterialDesignIcons name={fav ? "heart" : "heart-outline"} size={20} color={fav ? colors.error : "#FFF"} />
+          </Pressable>
+        )}
+      </View>
+      <View style={styles.cardBody}>
+        <Text style={styles.cardPrice} numberOfLines={1}>₹ {Number(item.price).toLocaleString("en-IN")}</Text>
+        <Text style={styles.cardTitle} numberOfLines={2}>{item.title}</Text>
+        {showLocation && (
+          <View style={styles.cardLoc}>
+            <MaterialDesignIcons name="map-marker" size={12} color={colors.muted} />
+            <Text style={styles.cardLocText} numberOfLines={1}>{item.village}, {item.district}</Text>
+          </View>
+        )}
+      </View>
+    </Pressable>
+  );
+});
 
 const styles = StyleSheet.create({
   topBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, backgroundColor: colors.surface },
