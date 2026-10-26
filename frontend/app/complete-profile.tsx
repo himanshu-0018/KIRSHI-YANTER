@@ -42,8 +42,11 @@ export default function CompleteProfileScreen() {
   const pickAvatar = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) { setErr(t("permission_gallery")); return; }
+    // No allowsEditing: that opened the native crop screen whose only action is
+    // labelled "Crop". Picking a photo now just completes with the system's
+    // Done/Add button, and the avatar is displayed cropped to a circle.
     const r = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"] as any, quality: 0.6, allowsEditing: true, aspect: [1, 1],
+      mediaTypes: ["images"] as any, quality: 0.6, exif: false,
     });
     if (r.canceled) return;
     setUploading(true); setErr("");
