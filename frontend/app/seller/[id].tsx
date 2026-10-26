@@ -1,7 +1,8 @@
 import React from "react";
-import { View, Text, StyleSheet, FlatList, Pressable, Image, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, FlatList, Pressable, ActivityIndicator } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Image } from "expo-image";
 import { useQuery } from "@tanstack/react-query";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
 import dayjs from "dayjs";
@@ -44,6 +45,10 @@ export default function SellerScreen() {
         data={listingsQ.data || []}
         keyExtractor={(i: any) => i.listing_id}
         numColumns={2}
+        initialNumToRender={6}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={50}
+        windowSize={7}
         columnWrapperStyle={{ gap: spacing.md, paddingHorizontal: spacing.lg }}
         contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xl, gap: spacing.md }}
         ListHeaderComponent={
@@ -54,7 +59,8 @@ export default function SellerScreen() {
               <View style={styles.card}>
                 <View style={styles.headRow}>
                   {s?.avatar ? (
-                    <Image source={{ uri: fileUrl(s.avatar) }} style={styles.avatar} />
+                    <Image source={{ uri: fileUrl(s.avatar) }} style={styles.avatar}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
                   ) : (
                     <View style={[styles.avatar, styles.avatarFallback]}>
                       <Text style={styles.avatarText}>{initial}</Text>
@@ -109,7 +115,8 @@ export default function SellerScreen() {
             onPress={() => router.push({ pathname: "/listing/[id]", params: { id: item.listing_id } })}
           >
             {item.photos?.[0] ? (
-              <Image source={{ uri: fileUrl(item.photos[0]) }} style={styles.listingImg} />
+              <Image source={{ uri: fileUrl(item.photos[0]) }} style={styles.listingImg}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
             ) : (
               <View style={[styles.listingImg, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}>
                 <Text style={{ fontSize: 30 }}>🚜</Text>
