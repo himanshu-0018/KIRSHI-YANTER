@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { api } from "./api";
 import { useAuth } from "./auth-context";
 
@@ -27,9 +27,14 @@ export const FavoritesProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => { refresh(); }, [refresh]);
 
+  // Mirror of `ids` so `toggle` never depends on the set itself - otherwise its
+  // identity changed on every tap and every card in the grid re-rendered.
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+
   const toggle = useCallback(async (id: string) => {
     if (!user) return;
-    const was = ids.has(id);
+    const was = idsRef.current.has(id);
     // optimistic
     setIds((prev) => {
       const n = new Set(prev);
@@ -47,11 +52,16 @@ export const FavoritesProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return n;
       });
     }
-  }, [ids, user]);
+  }, [user]);
 
-  const isFav = (id: string) => ids.has(id);
+  const isFav = useCallback((id: string) => ids.has(id), [ids]);
 
-  return <FavCtx.Provider value={{ ids, loading, isFav, toggle, refresh }}>{children}</FavCtx.Provider>;
+  const value = useMemo(
+    () => ({ ids, loading, isFav, toggle, refresh }),
+    [ids, loading, isFav, toggle, refresh],
+  );
+
+  return <FavCtx.Provider value={value}>{children}</FavCtx.Provider>;
 };
 
 export const useFavorites = () => useContext(FavCtx);
