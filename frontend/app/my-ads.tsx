@@ -1,6 +1,7 @@
 import React from "react";
-import { View, Text, StyleSheet, FlatList, Pressable, Image, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, FlatList, Pressable, ActivityIndicator } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Image } from "expo-image";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
@@ -66,6 +67,10 @@ export default function MyAdsPage() {
         testID="my-listings"
         data={q.data || []}
         keyExtractor={(i) => i.listing_id}
+        initialNumToRender={6}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={50}
+        windowSize={7}
         contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + spacing.xl, gap: spacing.md }}
         refreshing={q.isFetching}
         onRefresh={q.refetch}
@@ -84,7 +89,8 @@ export default function MyAdsPage() {
             onPress={() => router.push({ pathname: "/listing/[id]", params: { id: item.listing_id } })}
           >
             {item.photos?.[0] ? (
-              <Image source={{ uri: fileUrl(item.photos[0]) }} style={styles.img} />
+              <Image source={{ uri: fileUrl(item.photos[0]) }} style={styles.img}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
             ) : (
               <View style={[styles.img, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}>
                 <Text style={{ fontSize: 32 }}>🚜</Text>
