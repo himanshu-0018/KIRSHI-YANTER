@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
@@ -38,11 +38,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [toast, anim]);
 
+  const value = useMemo(() => ({ show }), [show]);
+
   const bg = toast?.type === "error" ? colors.error : toast?.type === "info" ? colors.info : colors.success;
   const icon = toast?.type === "error" ? "alert-circle" : toast?.type === "info" ? "information" : "check-circle";
 
   return (
-    <ToastCtx.Provider value={{ show }}>
+    <ToastCtx.Provider value={value}>
       {children}
       {toast && (
         <Animated.View
