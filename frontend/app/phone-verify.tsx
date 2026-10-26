@@ -137,8 +137,12 @@ const styles = StyleSheet.create({
   label: { fontSize: 13, fontWeight: "600", color: colors.onSurfaceTertiary, marginBottom: spacing.xs, marginTop: spacing.xl },
   input: {
     backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border,
-    borderRadius: radius.md, padding: 16, fontSize: 24, letterSpacing: 8,
+    borderRadius: radius.md, padding: 16, fontSize: 26,
+    // No letterSpacing: with centred text Android draws the caret at the wrong
+    // offset (it appeared at the end of the box). tabular-nums keeps the digits
+    // evenly spaced instead.
     textAlign: "center", color: colors.onSurface, fontWeight: "700",
+    fontVariant: ["tabular-nums"],
   },
   btn: { backgroundColor: colors.brandPrimary, paddingVertical: 16, borderRadius: radius.lg, alignItems: "center", marginTop: spacing.xl },
   btnText: { color: colors.onBrandPrimary, fontSize: 17, fontWeight: "700" },
