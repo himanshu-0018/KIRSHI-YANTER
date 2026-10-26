@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export type Lang = "en" | "hi";
@@ -649,14 +649,16 @@ export const LangProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
-  const setLang = (l: Lang) => {
+  const setLang = useCallback((l: Lang) => {
     setLangState(l);
     AsyncStorage.setItem(KEY, l);
-  };
+  }, []);
 
-  const t = (k: StringKey) => STRINGS[lang][k] || STRINGS.en[k];
+  const t = useCallback((k: StringKey) => STRINGS[lang][k] || STRINGS.en[k], [lang]);
 
-  return React.createElement(LangCtx.Provider, { value: { lang, setLang, t } }, children);
+  const value = useMemo(() => ({ lang, setLang, t }), [lang, setLang, t]);
+
+  return React.createElement(LangCtx.Provider, { value }, children);
 };
 
 export const useLang = () => useContext(LangCtx);
