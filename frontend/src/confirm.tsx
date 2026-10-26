@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
@@ -39,8 +39,10 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const destructive = opts?.destructive;
 
+  const value = useMemo(() => ({ confirm }), [confirm]);
+
   return (
-    <ConfirmCtx.Provider value={{ confirm }}>
+    <ConfirmCtx.Provider value={value}>
       {children}
       <Modal visible={!!opts} transparent animationType="fade" onRequestClose={() => close(false)}>
         <Pressable testID="confirm-backdrop" style={styles.backdrop} onPress={() => close(false)}>
