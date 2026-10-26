@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, FlatList, ActivityIndicator, KeyboardAvoidingView, Platform, Image, Switch } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, FlatList, ActivityIndicator, KeyboardAvoidingView, Platform, Switch } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Picker } from "@react-native-picker/picker";
@@ -153,7 +154,8 @@ function CategoriesTab() {
               <ActivityIndicator color={colors.brandPrimary} />
             ) : form.image ? (
               <View style={styles.imagePickedRow}>
-                <Image source={{ uri: fileUrl(form.image) }} style={styles.imagePreview} />
+                <Image source={{ uri: fileUrl(form.image) }} style={styles.imagePreview}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
                 <Text style={styles.imagePickerText}>{t("change_image")}</Text>
               </View>
             ) : (
@@ -189,7 +191,8 @@ function CategoriesTab() {
         {q.data?.map((c: any) => (
           <View key={c.key} style={styles.row} testID={`admin-cat-${c.key}`}>
             {c.image ? (
-              <Image source={{ uri: fileUrl(c.image) }} style={styles.catThumb} />
+              <Image source={{ uri: fileUrl(c.image) }} style={styles.catThumb}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
             ) : (
               <Text style={{ fontSize: 24 }}>{c.emoji}</Text>
             )}
@@ -249,6 +252,10 @@ function UsersTab() {
       <FlatList
         data={q.data || []}
         keyExtractor={(u) => u.user_id}
+        initialNumToRender={6}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={50}
+        windowSize={7}
         contentContainerStyle={{ padding: spacing.lg, paddingBottom: insets.bottom + 80, gap: spacing.sm }}
         refreshing={q.isFetching}
         onRefresh={q.refetch}
@@ -335,7 +342,8 @@ function AllListingsTab() {
         renderItem={({ item }) => (
           <View style={styles.listingCard} testID={`admin-listing-${item.listing_id}`}>
             {item.photos?.[0] ? (
-              <Image source={{ uri: fileUrl(item.photos[0]) }} style={styles.listingImg} />
+              <Image source={{ uri: fileUrl(item.photos[0]) }} style={styles.listingImg}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
             ) : (
               <View style={[styles.listingImg, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}><Text style={{ fontSize: 24 }}>🚜</Text></View>
             )}
@@ -424,7 +432,8 @@ function ChatsTab() {
           onPress={() => router.push({ pathname: "/admin-chat/[id]", params: { id: item.enquiry_id } })}
         >
           {item.listing_photo ? (
-            <Image source={{ uri: fileUrl(item.listing_photo) }} style={styles.catThumb} />
+            <Image source={{ uri: fileUrl(item.listing_photo) }} style={styles.catThumb}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
           ) : (
             <View style={[styles.catThumb, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}><Text>🚜</Text></View>
           )}
