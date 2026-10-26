@@ -1,6 +1,7 @@
 import React from "react";
-import { View, Text, StyleSheet, FlatList, Pressable, Image, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, FlatList, Pressable, ActivityIndicator } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Image } from "expo-image";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useFocusEffect, useRouter } from "expo-router";
 import dayjs from "dayjs";
@@ -62,6 +63,10 @@ export default function MessagesScreen() {
         testID="threads-list"
         data={q.data || []}
         keyExtractor={(i) => i.enquiry_id}
+        initialNumToRender={6}
+        maxToRenderPerBatch={8}
+        updateCellsBatchingPeriod={50}
+        windowSize={7}
         contentContainerStyle={{ paddingBottom: insets.bottom + 100 }}
         refreshing={q.isFetching}
         onRefresh={q.refetch}
@@ -91,7 +96,8 @@ export default function MessagesScreen() {
               onPress={() => router.push({ pathname: "/chat/[id]", params: { id: item.enquiry_id } })}
             >
               {item.listing_photo ? (
-                <Image source={{ uri: fileUrl(item.listing_photo) }} style={styles.thumb} />
+                <Image source={{ uri: fileUrl(item.listing_photo) }} style={styles.thumb}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
               ) : (
                 <View style={[styles.thumb, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}>
                   <Text style={{ fontSize: 20 }}>🚜</Text>
