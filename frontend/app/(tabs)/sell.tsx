@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from "react";
-import { View, Text, StyleSheet, Pressable, ScrollView, TextInput, Image, ActivityIndicator, BackHandler } from "react-native";
+import { View, Text, StyleSheet, Pressable, ScrollView, TextInput, Image, ActivityIndicator, BackHandler, useWindowDimensions } from "react-native";
 import { KeyboardAvoidingView } from "@/src/optional-keyboard";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,12 +21,19 @@ const MIN_PHOTOS = 4;
 
 export default function SellScreen() {
   const insets = useSafeAreaInsets();
+  const { width: winWidth } = useWindowDimensions();
   const router = useRouter();
   const qc = useQueryClient();
   const { t, lang } = useLang();
   const { user } = useAuth();
   const toast = useToast();
   const catsQ = useQuery({ queryKey: ["categories"], queryFn: api.categories });
+
+  // Three cards per row on every screen size: derive the width from the
+  // viewport instead of a percentage that can wrap to two columns.
+  const GRID_PAD = spacing.lg;
+  const GRID_GAP = spacing.md;
+  const catCardWidth = Math.floor((winWidth - GRID_PAD * 2 - GRID_GAP * 2) / 3);
 
   const [step, setStep] = useState<Step>("category");
   const [cat, setCat] = useState<any>(null);
@@ -158,7 +165,7 @@ export default function SellScreen() {
                 key={c.key}
                 testID={`cat-${c.key}`}
                 onPress={() => { setCat(c); setStep("form"); }}
-                style={styles.catCard}
+                style={[styles.catCard, { width: catCardWidth }]}
               >
                 {c.image ? (
                   <Image source={{ uri: fileUrl(c.image) }} style={styles.catImg} />
@@ -340,8 +347,8 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.divider },
   title: { fontSize: 22, fontWeight: "800", color: colors.onSurface, marginTop: spacing.xs },
   subtle: { fontSize: 12, color: colors.muted, marginTop: 2 },
-  catGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.md, justifyContent: "space-between" },
-  catCard: { width: "31%", aspectRatio: 1, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, alignItems: "center", justifyContent: "center", padding: spacing.sm },
+  catGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.md },
+  catCard: { aspectRatio: 1, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, alignItems: "center", justifyContent: "center", padding: spacing.sm },
   catEmoji: { fontSize: 36 },
   catImg: { width: 52, height: 52, borderRadius: radius.sm },
   catLabel: { fontSize: 12, fontWeight: "600", color: colors.onSurface, textAlign: "center", marginTop: 6 },
