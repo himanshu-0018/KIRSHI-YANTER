@@ -47,7 +47,7 @@ export default function LanguageScreen() {
 const styles = StyleSheet.create({
   c: { flex: 1, backgroundColor: colors.surfaceInverse },
   bg: { flex: 1 },
-  scrim: { ...StyleSheet.absoluteFillObject },
+  scrim: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
   content: { flex: 1, paddingHorizontal: spacing.xl, justifyContent: "flex-end" },
   logo: { fontSize: 56, textAlign: "center" },
   appName: { fontSize: 36, fontWeight: "800", color: "#FFF", textAlign: "center", marginTop: spacing.sm },
