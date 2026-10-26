@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useRef,
   useState,
+  useMemo,
 } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 import { api, getToken, clearToken, isAuthError } from "./api";
@@ -130,8 +131,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOffline(false);
   }, []);
 
+  const value = useMemo(
+    () => ({ user, loading, offline, setUser, refresh, logout }),
+    [user, loading, offline, refresh, logout],
+  );
+
   return (
-    <AuthCtx.Provider value={{ user, loading, offline, setUser, refresh, logout }}>
+    <AuthCtx.Provider value={value}>
       {children}
     </AuthCtx.Provider>
   );
