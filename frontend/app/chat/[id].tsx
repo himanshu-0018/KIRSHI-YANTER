@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator, Image, Linking } from "react-native";
+import { View, Text, StyleSheet, Pressable, TextInput, ActivityIndicator, Linking } from "react-native";
 import { KeyboardChatScrollView, KeyboardStickyView } from "@/src/optional-keyboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Image } from "expo-image";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
 import dayjs from "dayjs";
@@ -101,7 +102,8 @@ export default function ChatScreen() {
           onPress={() => t_?.listing_id && router.push({ pathname: "/listing/[id]", params: { id: t_.listing_id } })}
         >
           {t_?.listing_photo ? (
-            <Image source={{ uri: fileUrl(t_.listing_photo) }} style={styles.headerThumb} />
+            <Image source={{ uri: fileUrl(t_.listing_photo) }} style={styles.headerThumb}  contentFit="cover" cachePolicy="memory-disk" transition={100}
+              />
           ) : (
             <View style={[styles.headerThumb, { alignItems: "center", justifyContent: "center", backgroundColor: colors.brandTertiary }]}><Text>🚜</Text></View>
           )}
@@ -139,26 +141,20 @@ export default function ChatScreen() {
             <Text style={styles.emptyText}>{t("say_hello")}</Text>
           </View>
         ) : (
-          (msgsQ.data || []).map((item: any, index: number) => {
+          // Only the most recent page is rendered: a long thread used to mount
+          // every bubble on each poll, which is what made chat sluggish.
+          (msgsQ.data || []).slice(-120).map((item: any, index: number, arr: any[]) => {
             const mine = item.sender_id === user.user_id;
-            const prev = (msgsQ.data || [])[index - 1];
+            const prev = arr[index - 1];
             const showDay = !prev || !dayjs(prev.created_at).isSame(item.created_at, "day");
             return (
-              <View key={item.msg_id}>
-                {showDay && (
-                  <View style={styles.dayWrap}>
-                    <Text style={styles.dayText}>{dayjs(item.created_at).format("DD MMM YYYY")}</Text>
-                  </View>
-                )}
-                <View style={[styles.bubbleWrap, mine ? styles.right : styles.left]}>
-                  <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
-                    <Text style={[styles.msgText, mine ? styles.msgMine : styles.msgTheirs]}>{item.text}</Text>
-                    <Text style={[styles.msgTime, mine ? { color: "rgba(255,255,255,0.75)" } : { color: colors.muted }]}>
-                      {dayjs(item.created_at).format("HH:mm")}
-                    </Text>
-                  </View>
-                </View>
-              </View>
+              <MessageBubble
+                key={item.msg_id}
+                text={item.text}
+                createdAt={item.created_at}
+                mine={mine}
+                showDay={showDay}
+              />
             );
           })
         )}
@@ -188,6 +184,34 @@ export default function ChatScreen() {
     </View>
   );
 }
+
+
+/** A single chat bubble. Memoised on its text/timestamp so the 4-second poll
+ *  only re-renders messages that actually changed. */
+const MessageBubble = React.memo(
+  function MessageBubble({ text, createdAt, mine, showDay }: {
+    text: string; createdAt: string; mine: boolean; showDay: boolean;
+  }) {
+    return (
+      <View>
+        {showDay && (
+          <View style={styles.dayWrap}>
+            <Text style={styles.dayText}>{dayjs(createdAt).format("DD MMM YYYY")}</Text>
+          </View>
+        )}
+        <View style={[styles.bubbleWrap, mine ? styles.right : styles.left]}>
+          <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
+            <Text style={[styles.msgText, mine ? styles.msgMine : styles.msgTheirs]}>{text}</Text>
+            <Text style={[styles.msgTime, mine ? { color: "rgba(255,255,255,0.75)" } : { color: colors.muted }]}>
+              {dayjs(createdAt).format("HH:mm")}
+            </Text>
+          </View>
+        </View>
+      </View>
+    );
+  },
+  (a, b) => a.text === b.text && a.createdAt === b.createdAt && a.mine === b.mine && a.showDay === b.showDay,
+);
 
 const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.divider },
