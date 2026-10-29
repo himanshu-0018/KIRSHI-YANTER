@@ -20,8 +20,8 @@ import requests
 import httpx
 import boto3
 from botocore.config import Config
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Query, BackgroundTasks
-from fastapi.responses import Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Query, BackgroundTasks, Request
+from fastapi.responses import HTMLResponse, Response
 from fastapi.security import OAuth2PasswordBearer
 from fastapi.concurrency import run_in_threadpool
 from starlette.middleware.cors import CORSMiddleware
@@ -114,6 +114,12 @@ SMS_CONFIGURED = (
 OTP_TTL_MINUTES = int(os.environ.get('OTP_TTL_MINUTES', '5'))
 OTP_MAX_ATTEMPTS = int(os.environ.get('OTP_MAX_ATTEMPTS', '5'))
 OTP_RESEND_SECONDS = int(os.environ.get('OTP_RESEND_SECONDS', '60'))
+
+# Google Play reviewers cannot receive an Indian SMS, so one designated number
+# can log in with a fixed code. Left unset in normal operation; set these two
+# variables on Railway only while the app is under review, then remove them.
+REVIEWER_MOBILE = norm_phone(os.environ.get("REVIEWER_MOBILE", "")) if os.environ.get("REVIEWER_MOBILE") else None
+REVIEWER_OTP = (os.environ.get("REVIEWER_OTP", "").strip() or None)
 
 # ---- Cloudflare R2 Storage Config (with safe local-disk fallback) ----
 R2_ACCESS_KEY_ID = os.environ.get('R2_ACCESS_KEY_ID', '').strip()
@@ -797,6 +803,10 @@ async def startup():
     await db.contact_requests.create_index("seller_id")
     await db.contact_requests.create_index("buyer_id")
     await db.contact_requests.create_index([("listing_id", 1), ("buyer_id", 1)])
+    await db.reports.create_index("status")
+    await db.reports.create_index([("reporter_id", 1), ("target_id", 1)])
+    await db.blocks.create_index([("blocker_id", 1), ("blocked_id", 1)], unique=True)
+    await db.blocks.create_index("blocked_id")
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.push_tokens.create_index("device_token", unique=True)
     await db.push_tokens.create_index("user_id")
@@ -924,6 +934,116 @@ async def startup():
 async def root():
     return {"message": "Krishi Yanter API"}
 
+PRIVACY_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Krishi Yanter - Privacy Policy</title>
+<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:0 auto;padding:28px 20px 64px;line-height:1.65;color:#243B23}h1{font-size:26px}h2{font-size:18px;margin-top:28px}p,li{font-size:15px}a{color:#2F6B3C}small{color:#5b6b5b}</style>
+</head><body>
+<h1>Privacy Policy - Krishi Yanter</h1>
+<p><small>Last updated: 26 October 2026</small></p>
+<p>Krishi Yanter is a marketplace for buying and selling agricultural equipment. This policy explains what we collect, why, and the choices you have.</p>
+
+<h2>Information we collect</h2>
+<ul>
+<li><b>Mobile number</b> - required to create your account and to sign in with an SMS code.</li>
+<li><b>Profile details</b> - first and last name, address, PIN code, and an optional email address and profile photo.</li>
+<li><b>Listings</b> - the title, description, price, photos, village, district and state you publish.</li>
+<li><b>Messages</b> - the content of chats you exchange with other users about a listing.</li>
+<li><b>Device token</b> - used only to deliver push notifications to your device.</li>
+<li><b>Usage data</b> - basic technical logs needed to keep the service working and secure.</li>
+</ul>
+
+<h2>How we use it</h2>
+<ul>
+<li>To create and secure your account and verify your number.</li>
+<li>To show your listings and let buyers contact you through the app.</li>
+<li>To deliver notifications about contact requests, chats and announcements.</li>
+<li>To investigate reports of abusive or fraudulent content.</li>
+</ul>
+
+<h2>Who we share it with</h2>
+<p>We do not sell your personal data. We use service providers that process data only on our behalf:</p>
+<ul>
+<li><b>2Factor</b> - delivers your one-time SMS login code (receives your mobile number).</li>
+<li><b>Google Firebase Cloud Messaging</b> - delivers push notifications (receives a device token).</li>
+<li><b>Cloudflare R2</b> - stores uploaded photos.</li>
+<li><b>MongoDB Atlas</b> - hosts the database.</li>
+</ul>
+<p>Your mobile number and email are never displayed publicly. They are shared with another user only after you accept their contact request.</p>
+
+<h2>How long we keep it</h2>
+<p>Account data is kept while your account is active. Deleting your account removes your profile, listings, chats, favourites and uploaded photos. Aggregated, non-identifying statistics may be kept longer.</p>
+
+<h2>Your choices</h2>
+<ul>
+<li><b>Delete your account</b> any time from Profile, or by emailing us at the address below.</li>
+<li><b>Edit your details</b> any time from Profile.</li>
+<li><b>Block a user</b> or <b>report a listing</b> from the listing page.</li>
+<li><b>Turn off notifications</b> in your device settings.</li>
+</ul>
+
+<h2>Security</h2>
+<p>All traffic between the app and our servers uses HTTPS. Login codes are stored as one-way hashes and expire after five minutes.</p>
+
+<h2>Children</h2>
+<p>Krishi Yanter is intended for adults. We do not knowingly collect data from anyone under 18.</p>
+
+<h2>Contact</h2>
+<p>Questions or deletion requests: <a href="mailto:krishiyanter@gmail.com">krishiyanter@gmail.com</a></p>
+</body></html>"""
+
+TERMS_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Krishi Yanter - Terms of Use</title>
+<style>body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:0 auto;padding:28px 20px 64px;line-height:1.65;color:#243B23}h1{font-size:26px}h2{font-size:18px;margin-top:28px}p,li{font-size:15px}a{color:#2F6B3C}small{color:#5b6b5b}</style>
+</head><body>
+<h1>Terms of Use - Krishi Yanter</h1>
+<p><small>Last updated: 26 October 2026</small></p>
+<p>By using Krishi Yanter you agree to these terms.</p>
+
+<h2>Your account</h2>
+<p>You must be 18 or older and use your own mobile number. You are responsible for what happens under your account.</p>
+
+<h2>Listings</h2>
+<ul>
+<li>You may only list equipment you own or are authorised to sell.</li>
+<li>Descriptions and photos must be accurate. Titles, prices and photos must match the item.</li>
+<li>The sale of prohibited, stolen, counterfeit or illegal goods is not allowed.</li>
+</ul>
+
+<h2>Contact between buyers and sellers</h2>
+<p>Contact details are revealed only after a request is accepted. Do not use the app to send spam or to harass other users.</p>
+
+<h2>Content and moderation</h2>
+<p>You keep ownership of the content you post, and grant us a licence to display it in the app. We may remove content, or suspend accounts, that break these terms. You can report content or block users from within the app.</p>
+
+<h2>Deals happen between users</h2>
+<p>Krishi Yanter is a platform for connecting buyers and sellers. We do not inspect equipment, take payments, or guarantee a deal. Inspect any item and agree on payment between yourselves.</p>
+
+<h2>Account deletion</h2>
+<p>You can delete your account at any time from Profile. Deletion removes your listings, chats and photos.</p>
+
+<h2>Changes</h2>
+<p>We may update these terms; continued use means you accept the updated version.</p>
+
+<h2>Contact</h2>
+<p><a href="mailto:krishiyanter@gmail.com">krishiyanter@gmail.com</a></p>
+</body></html>"""
+
+
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+async def privacy_policy():
+    """Public page used as the privacy policy URL in the Play Store listing."""
+    return PRIVACY_HTML
+
+
+@app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
+async def terms_of_use():
+    return TERMS_HTML
+
+
 @api.get("/health")
 async def health():
     return {
@@ -1006,6 +1126,26 @@ async def unregister_push(body: RegisterPushBody, user=Depends(current_user)):
 
 
 # ---- Auth ----
+async def optional_user(request: Request) -> Optional[dict]:
+    """Returns the signed-in user when a valid token is present, else None.
+
+    The public listing feed stays public; this only lets it hide listings from
+    people the viewer has blocked. Decodes the header directly because
+    `current_user` expects the token injected by its own dependency.
+    """
+    auth = request.headers.get("authorization") or ""
+    if not auth.lower().startswith("bearer "):
+        return None
+    try:
+        p = jwt.decode(auth[7:].strip(), JWT_SECRET, algorithms=["HS256"], issuer=JWT_ISSUER)
+        user = await db.users.find_one({"user_id": p["sub"]}, {"_id": 0, "password_hash": 0})
+        if not user or user.get("is_banned"):
+            return None
+        return user
+    except Exception:
+        return None
+
+
 @api.get("/auth/me")
 async def me(user=Depends(current_user)):
     return user
@@ -1086,6 +1226,25 @@ async def phone_send_otp(body: PhoneOtpIn):
             raise
         except Exception:
             pass
+
+    # Play Store reviewer account: fixed code, no SMS, no cooldown.
+    if REVIEWER_MOBILE and REVIEWER_OTP and phone == REVIEWER_MOBILE:
+        record = {
+            "mobile": phone,
+            "mode": "manual",
+            "digest": otp_digest_for(phone, REVIEWER_OTP),
+            "attempts": 0,
+            "sent_at": now.isoformat(),
+            "expires_at": now + timedelta(minutes=OTP_TTL_MINUTES),
+        }
+        await db.phone_otps.update_one({"mobile": phone}, {"$set": record}, upsert=True)
+        logger.info(f"reviewer login code issued for {phone} (no SMS sent)")
+        return {
+            "message": "Reviewer code ready",
+            "sent": False,
+            "mode": "reviewer",
+            "resend_after": 0,
+        }
 
     otp = f"{secrets.randbelow(1_000_000):06d}"
 
@@ -1410,8 +1569,16 @@ async def list_listings(
     max_price: Optional[float] = None,
     limit: int = 50,
     skip: int = 0,
+    viewer: Optional[dict] = Depends(optional_user),
 ):
     query: Dict[str, Any] = {"status": "active"}
+    if viewer:
+        hidden = [
+            d["blocked_id"]
+            async for d in db.blocks.find({"blocker_id": viewer["user_id"]}, {"_id": 0, "blocked_id": 1})
+        ]
+        if hidden:
+            query["owner_id"] = {"$nin": hidden}
     if seller_id:
         query["owner_id"] = seller_id
     if category:
@@ -1806,6 +1973,118 @@ async def favorite_ids(user=Depends(current_user)):
 
 
 # ---- Admin ----
+async def _is_blocked(a: str, b: str) -> bool:
+    """True when either side has blocked the other."""
+    doc = await db.blocks.find_one(
+        {"$or": [{"blocker_id": a, "blocked_id": b}, {"blocker_id": b, "blocked_id": a}]}
+    )
+    return doc is not None
+
+
+class ReportIn(BaseModel):
+    target_type: str = Field(pattern="^(listing|user)$")
+    target_id: str = Field(min_length=1, max_length=80)
+    reason: str = Field(min_length=2, max_length=40)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@api.post("/reports", status_code=201)
+async def create_report(body: ReportIn, user=Depends(current_user)):
+    """Report a listing or a user (Play Store requires UGC reporting)."""
+    if body.target_type == "listing":
+        listing = await db.listings.find_one({"listing_id": body.target_id}, {"_id": 0, "owner_id": 1, "title": 1})
+        if not listing:
+            raise HTTPException(404, "Listing not found")
+        context = listing.get("title")
+    else:
+        target = await db.users.find_one({"user_id": body.target_id}, {"_id": 0, "name": 1})
+        if not target:
+            raise HTTPException(404, "User not found")
+        context = target.get("name")
+
+    existing = await db.reports.find_one({
+        "reporter_id": user["user_id"],
+        "target_type": body.target_type,
+        "target_id": body.target_id,
+        "status": "open",
+    })
+    if existing:
+        return {"reported": True, "duplicate": True}
+
+    doc = {
+        "report_id": str(uuid.uuid4()),
+        "reporter_id": user["user_id"],
+        "reporter_name": user.get("name"),
+        "reporter_mobile": user.get("mobile"),
+        "target_type": body.target_type,
+        "target_id": body.target_id,
+        "context": context,
+        "reason": body.reason,
+        "note": (body.note or "").strip() or None,
+        "status": "open",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.reports.insert_one(doc)
+    logger.info(f"report filed: {body.target_type} {body.target_id} reason={body.reason}")
+    return {"reported": True, "duplicate": False, "report_id": doc["report_id"]}
+
+
+@api.get("/admin/reports")
+async def admin_reports(status: str = "open", _=Depends(admin_only)):
+    q: Dict[str, Any] = {} if status == "all" else {"status": status}
+    items = await db.reports.find(q, {"_id": 0}).sort("created_at", -1).limit(200).to_list(200)
+    for it in items:
+        if it["target_type"] == "listing":
+            l = await db.listings.find_one(
+                {"listing_id": it["target_id"]}, {"_id": 0, "title": 1, "owner_id": 1, "status": 1}
+            )
+            it["listing"] = l
+        else:
+            u = await db.users.find_one(
+                {"user_id": it["target_id"]}, {"_id": 0, "name": 1, "mobile": 1, "is_banned": 1}
+            )
+            it["user"] = u
+    return items
+
+
+@api.patch("/admin/reports/{report_id}")
+async def admin_resolve_report(report_id: str, body: Dict[str, Any], _=Depends(admin_only)):
+    status = body.get("status")
+    if status not in ("resolved", "dismissed", "open"):
+        raise HTTPException(400, "status must be resolved, dismissed or open")
+    await db.reports.update_one(
+        {"report_id": report_id},
+        {"$set": {"status": status, "resolved_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"status": status}
+
+
+@api.get("/blocks")
+async def my_blocks(user=Depends(current_user)):
+    ids = [d["blocked_id"] async for d in db.blocks.find({"blocker_id": user["user_id"]}, {"_id": 0, "blocked_id": 1})]
+    return {"ids": ids}
+
+
+@api.post("/blocks/{user_id}", status_code=201)
+async def block_user(user_id: str, user=Depends(current_user)):
+    if user_id == user["user_id"]:
+        raise HTTPException(400, "You cannot block yourself")
+    if not await db.users.find_one({"user_id": user_id}, {"_id": 0, "user_id": 1}):
+        raise HTTPException(404, "User not found")
+    await db.blocks.update_one(
+        {"blocker_id": user["user_id"], "blocked_id": user_id},
+        {"$setOnInsert": {"created_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"blocked": user_id}
+
+
+@api.delete("/blocks/{user_id}")
+async def unblock_user(user_id: str, user=Depends(current_user)):
+    await db.blocks.delete_one({"blocker_id": user["user_id"], "blocked_id": user_id})
+    return {"unblocked": user_id}
+
+
 @api.get("/admin/users")
 async def admin_list_users(_=Depends(admin_only), q: Optional[str] = None):
     query: Dict[str, Any] = {}
@@ -1831,21 +2110,9 @@ async def admin_toggle_ban(user_id: str, admin=Depends(admin_only)):
     return {"user_id": user_id, "is_banned": new_val}
 
 
-@api.delete("/admin/users/{user_id}")
-async def admin_delete_user(user_id: str, admin=Depends(admin_only)):
-    """Delete an account and everything it owns.
-
-    Irreversible. Admin accounts are protected, and an admin cannot delete their
-    own account - otherwise it would be possible to lock everyone out.
-    """
-    if user_id == admin["user_id"]:
-        raise HTTPException(400, "You cannot delete your own account")
-    target = await db.users.find_one({"user_id": user_id})
-    if not target:
-        raise HTTPException(404, "User not found")
-    if target.get("role") == "admin":
-        raise HTTPException(400, "Admin accounts cannot be deleted")
-
+async def _purge_account(user_id: str, target: dict) -> Dict[str, int]:
+    """Remove an account and everything it owns. Shared by the admin action and
+    the user's own "delete my account" (required by Google Play)."""
     listing_ids = [
         d["listing_id"]
         async for d in db.listings.find({"owner_id": user_id}, {"_id": 0, "listing_id": 1})
@@ -1872,6 +2139,9 @@ async def admin_delete_user(user_id: str, admin=Depends(admin_only)):
         {"$or": [{"buyer_id": user_id}, {"seller_id": user_id}]})).deleted_count
     removed["notifications"] = (await db.notifications.delete_many({"user_id": user_id})).deleted_count
     removed["push_tokens"] = (await db.push_tokens.delete_many({"user_id": user_id})).deleted_count
+    removed["reports_made"] = (await db.reports.delete_many({"reporter_id": user_id})).deleted_count
+    removed["blocks"] = (await db.blocks.delete_many(
+        {"$or": [{"blocker_id": user_id}, {"blocked_id": user_id}]})).deleted_count
     if target.get("mobile"):
         removed["pending_otps"] = (await db.phone_otps.delete_many(
             {"mobile": target["mobile"]})).deleted_count
@@ -1880,6 +2150,45 @@ async def admin_delete_user(user_id: str, admin=Depends(admin_only)):
     removed["files"] = await delete_user_uploads(user_id)
 
     await db.users.delete_one({"user_id": user_id})
+    return removed
+
+
+@api.delete("/auth/account")
+async def delete_my_account(user=Depends(current_user)):
+    """Delete the signed-in user's own account - the Play Store requirement.
+
+    The Admin account is exempt so the app owner cannot accidentally erase the
+    only admin and lose access to the dashboard.
+    """
+    target = await db.users.find_one({"user_id": user["user_id"]})
+    if not target:
+        raise HTTPException(404, "Account not found")
+    if target.get("role") == "admin":
+        raise HTTPException(
+            400, "This is the admin account. Sign in with another account to test deletion."
+        )
+
+    removed = await _purge_account(user["user_id"], target)
+    logger.info(f"user deleted own account ({user['user_id']}): {removed}")
+    return {"deleted": True, "removed": removed}
+
+
+@api.delete("/admin/users/{user_id}")
+async def admin_delete_user(user_id: str, admin=Depends(admin_only)):
+    """Delete an account and everything it owns.
+
+    Irreversible. Admin accounts are protected, and an admin cannot delete their
+    own account - otherwise it would be possible to lock everyone out.
+    """
+    if user_id == admin["user_id"]:
+        raise HTTPException(400, "You cannot delete your own account")
+    target = await db.users.find_one({"user_id": user_id})
+    if not target:
+        raise HTTPException(404, "User not found")
+    if target.get("role") == "admin":
+        raise HTTPException(400, "Admin accounts cannot be deleted")
+
+    removed = await _purge_account(user_id, target)
     logger.info(
         f"admin deleted account {target.get('email') or target.get('mobile')} "
         f"({user_id}): {removed}"
@@ -1926,6 +2235,8 @@ async def create_contact_request(body: ContactRequestIn, user=Depends(current_us
         raise HTTPException(404, "Listing not found")
     if listing["owner_id"] == user["user_id"]:
         raise HTTPException(400, "Cannot request contact on your own listing")
+    if await _is_blocked(user["user_id"], listing["owner_id"]):
+        raise HTTPException(403, "You can no longer contact this seller")
 
     # Reuse a non-rejected request for the same listing+buyer+channel so buyers
     # don't spam duplicate pending requests.
