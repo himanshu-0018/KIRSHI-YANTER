@@ -9,10 +9,13 @@ import MaterialDesignIcons from "@react-native-vector-icons/material-design-icon
 import { LinearGradient } from "expo-linear-gradient";
 import { api, fileUrl } from "@/src/api";
 import { useLang } from "@/src/i18n";
+import { useConfirm } from "@/src/confirm";
+import { useToast } from "@/src/toast";
+import { ReportSheet, type ReportReason } from "@/src/components/report-sheet";
 import { detailLabel, detailValue } from "@/src/schemas";
 import { useFavorites } from "@/src/favorites-context";
+import { translateApiError } from "@/src/errors";
 import { useAuth } from "@/src/auth-context";
-import { useToast } from "@/src/toast";
 import { colors, spacing, radius } from "@/src/theme";
 
 const W = Dimensions.get("window").width;
@@ -40,6 +43,38 @@ export default function ListingDetail() {
     queryFn: () => api.sellerProfile(String(ownerId)),
     enabled: !!ownerId,
   });
+  const { confirm } = useConfirm();
+  const [reportOpen, setReportOpen] = useState(false);
+
+  const sendReport = async (reason: ReportReason) => {
+    setReportOpen(false);
+    if (!q.data) return;
+    try {
+      const res = await api.reportContent({ target_type: "listing", target_id: q.data.listing_id, reason });
+      toast.show(res?.duplicate ? t("report_already") : t("report_sent"), "success");
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    }
+  };
+
+  const blockSeller = async () => {
+    if (!user) { router.push("/phone-login"); return; }
+    const ok = await confirm({
+      title: t("block_seller"),
+      message: t("block_confirm"),
+      confirmLabel: t("block_seller"),
+      cancelLabel: t("cancel"),
+      destructive: true,
+    });
+    if (!ok || !ownerId) return;
+    try {
+      await api.blockUser(String(ownerId));
+      toast.show(t("blocked_ok"), "success");
+      router.back();
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    }
+  };
   const showLocation = settingsQ.data?.show_location !== false;
 
   const l0 = q.data;
@@ -267,6 +302,18 @@ export default function ListingDetail() {
               </View>
               <MaterialDesignIcons name="chart-box-outline" size={18} color={colors.brandPrimary} />
             </Pressable>
+
+            {!!user && String(ownerId) !== user.user_id && (
+              <View style={styles.safetyRow}>
+                <Pressable testID="report-listing" onPress={() => setReportOpen(true)} hitSlop={6}>
+                  <Text style={styles.safetyLink}>{t("report")}</Text>
+                </Pressable>
+                <Text style={styles.safetyDot}>•</Text>
+                <Pressable testID="block-seller" onPress={blockSeller} hitSlop={6}>
+                  <Text style={styles.safetyLink}>{t("block_seller")}</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         </View>
       </ScrollView>
@@ -304,6 +351,8 @@ export default function ListingDetail() {
         initialIndex={viewerIndex}
         onClose={() => setViewerOpen(false)}
       />
+
+      <ReportSheet visible={reportOpen} onClose={() => setReportOpen(false)} onSubmit={sendReport} />
     </View>
   );
 }
@@ -336,6 +385,9 @@ const styles = StyleSheet.create({
   statNum: { fontSize: 18, fontWeight: "800", color: colors.brandPrimary },
   statLabel: { fontSize: 11, color: colors.muted, marginTop: 1 },
   statDivider: { width: 1, height: 26, backgroundColor: colors.divider },
+  safetyRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: spacing.md, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.divider },
+  safetyLink: { fontSize: 12, color: colors.error, fontWeight: "600" },
+  safetyDot: { fontSize: 12, color: colors.muted },
   sellerAvatarImg: { width: 48, height: 48, borderRadius: 24 },
   sellerAvatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.brandSecondary, alignItems: "center", justifyContent: "center" },
   sellerName: { fontSize: 16, fontWeight: "700", color: colors.onSurface },
