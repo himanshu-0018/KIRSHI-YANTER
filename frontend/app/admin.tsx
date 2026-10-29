@@ -16,7 +16,7 @@ import { colors, spacing, radius } from "@/src/theme";
 import { EXTRA_SCHEMA_TYPES } from "@/src/schemas";
 import { translateApiError } from "@/src/errors";
 
-type Tab = "categories" | "users" | "listings" | "deals" | "chats" | "notify" | "settings";
+type Tab = "categories" | "users" | "listings" | "deals" | "chats" | "reports" | "notify" | "settings";
 
 export default function AdminScreen() {
   const insets = useSafeAreaInsets();
@@ -52,6 +52,7 @@ export default function AdminScreen() {
             { k: "listings", label: t("all_listings"), icon: "format-list-bulleted" },
             { k: "deals", label: t("all_deals"), icon: "handshake" },
             { k: "chats", label: t("all_chats"), icon: "forum" },
+            { k: "reports", label: t("reports"), icon: "flag-outline" },
             { k: "notify", label: t("notify_users"), icon: "bullhorn" },
             { k: "settings", label: t("settings"), icon: "cog" },
           ] as const).map((s) => (
@@ -73,6 +74,7 @@ export default function AdminScreen() {
       {tab === "listings" && <AllListingsTab />}
       {tab === "deals" && <DealsTab />}
       {tab === "chats" && <ChatsTab />}
+      {tab === "reports" && <ReportsTab />}
       {tab === "notify" && <NotifyTab />}
       {tab === "settings" && <SettingsTab />}
     </View>
@@ -785,6 +787,84 @@ function SettingsTab() {
   );
 }
 
+
+function ReportsTab() {
+  const insets = useSafeAreaInsets();
+  const qc = useQueryClient();
+  const { t } = useLang();
+  const toast = useToast();
+  const [show, setShow] = useState<"open" | "all">("open");
+
+  const q = useQuery({ queryKey: ["admin-reports", show], queryFn: () => api.adminReports(show) });
+
+  const act = async (id: string, status: "resolved" | "dismissed") => {
+    try {
+      await api.adminResolveReport(id, status);
+      qc.invalidateQueries({ queryKey: ["admin-reports"] });
+      toast.show(status === "resolved" ? t("resolve") : t("dismiss"), "success");
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    }
+  };
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ flexDirection: "row", gap: spacing.sm, paddingVertical: spacing.sm }}>
+        <Pressable testID="reports-filter-open" onPress={() => setShow("open")} style={[styles.pill, show === "open" && styles.pillActive]}>
+          <Text style={[styles.pillText, show === "open" && styles.pillTextActive]}>{t("reports")}</Text>
+        </Pressable>
+        <Pressable testID="reports-filter-all" onPress={() => setShow("all")} style={[styles.pill, show === "all" && styles.pillActive]}>
+          <Text style={[styles.pillText, show === "all" && styles.pillTextActive]}>{t("all")}</Text>
+        </Pressable>
+      </View>
+
+      <FlatList
+        testID="admin-reports-list"
+        data={q.data || []}
+        keyExtractor={(i: any) => i.report_id}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        contentContainerStyle={{ paddingBottom: insets.bottom + spacing.xl, gap: spacing.sm }}
+        ListEmptyComponent={
+          q.isLoading
+            ? <ActivityIndicator color={colors.brandPrimary} style={{ marginTop: spacing.xl }} />
+            : <Text style={{ textAlign: "center", color: colors.muted, marginTop: spacing.xl }}>{t("no_reports")}</Text>
+        }
+        renderItem={({ item }: any) => (
+          <View testID={`report-${item.report_id}`} style={styles.reportCard}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <MaterialDesignIcons name="flag-outline" size={16} color={colors.error} />
+              <Text style={styles.reportType}>
+                {item.target_type === "listing" ? t("reported_listing") : t("reported_user")}
+                {item.status !== "open" ? ` · ${item.status}` : ""}
+              </Text>
+            </View>
+            <Text style={styles.reportTitle} numberOfLines={2}>
+              {item.context || item.report_id}
+            </Text>
+            <Text style={styles.reportMeta}>Reason: {item.reason}</Text>
+            {!!item.note && <Text style={styles.reportMeta}>{item.note}</Text>}
+            <Text style={styles.reportMeta}>
+              By {item.reporter_name || "user"} · {String(item.created_at).slice(0, 10)}
+            </Text>
+            {item.status === "open" && (
+              <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.sm }}>
+                <Pressable testID={`resolve-${item.report_id}`} onPress={() => act(item.report_id, "resolved")} style={[styles.actionBtn, { backgroundColor: colors.success }]}>
+                  <Text style={styles.actionText}>{t("resolve")}</Text>
+                </Pressable>
+                <Pressable testID={`dismiss-${item.report_id}`} onPress={() => act(item.report_id, "dismissed")} style={[styles.actionBtn, { backgroundColor: colors.muted }]}>
+                  <Text style={styles.actionText}>{t("dismiss")}</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        )}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   block: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface },
   settingRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
@@ -820,6 +900,14 @@ const styles = StyleSheet.create({
   actionBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.sm },
   actionText: { color: "#FFF", fontWeight: "700", fontSize: 12 },
   userActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+  pill: { paddingHorizontal: spacing.md, paddingVertical: 6, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSecondary },
+  pillActive: { backgroundColor: colors.brandPrimary, borderColor: colors.brandPrimary },
+  pillText: { fontSize: 12, fontWeight: "700", color: colors.onSurface },
+  pillTextActive: { color: colors.onBrandPrimary },
+  reportCard: { backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.md },
+  reportType: { fontSize: 11, fontWeight: "800", color: colors.error, textTransform: "uppercase" },
+  reportTitle: { fontSize: 14, fontWeight: "700", color: colors.onSurface, marginTop: 4 },
+  reportMeta: { fontSize: 12, color: colors.muted, marginTop: 2 },
   deleteUserBtn: { backgroundColor: "#7A1F14", paddingHorizontal: 10 },
   adminTag: { color: colors.brandSecondary, fontSize: 10, fontWeight: "800" },
   banTag: { color: colors.error, fontSize: 10, fontWeight: "800" },
