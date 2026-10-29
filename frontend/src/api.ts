@@ -133,6 +133,14 @@ export const api = {
   }) => request<any>("/auth/profile", { method: "PATCH", body: JSON.stringify(body), auth: true }),
   /** Public seller card (no mobile / email). */
   sellerProfile: (user_id: string) => request<any>(`/sellers/${user_id}`),
+  /** Delete my own account (Play Store requirement). */
+  deleteAccount: () => request<{ deleted: boolean; removed: any }>("/auth/account", { method: "DELETE", auth: true }),
+  /** Report a listing or a user. */
+  reportContent: (body: { target_type: "listing" | "user"; target_id: string; reason: string; note?: string }) =>
+    request<{ reported: boolean; duplicate?: boolean }>("/reports", { method: "POST", body: JSON.stringify(body), auth: true }),
+  myBlocks: () => request<{ ids: string[] }>("/blocks", { auth: true }),
+  blockUser: (user_id: string) => request(`/blocks/${user_id}`, { method: "POST", auth: true }),
+  unblockUser: (user_id: string) => request(`/blocks/${user_id}`, { method: "DELETE", auth: true }),
   /** Tell the backend which language this user reads (used to pick the right
    *  language for broadcast notifications). */
   setLanguage: (lang: "en" | "hi") =>
@@ -210,6 +218,9 @@ export const api = {
   adminUsers: (q?: string) => request<any[]>(`/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, { auth: true }),
   adminToggleBan: (id: string) => request(`/admin/users/${id}/ban`, { method: "PATCH", auth: true }),
   adminDeleteUser: (id: string) => request(`/admin/users/${id}`, { method: "DELETE", auth: true }),
+  adminReports: (status = "open") => request<any[]>(`/admin/reports?status=${status}`, { auth: true }),
+  adminResolveReport: (id: string, status: string) =>
+    request(`/admin/reports/${id}`, { method: "PATCH", body: JSON.stringify({ status }), auth: true }),
   adminAllListings: (status?: string) => request<any[]>(`/admin/listings${status ? `?status=${status}` : ""}`, { auth: true }),
   adminDeleteListing: (id: string) => request(`/admin/listings/${id}`, { method: "DELETE", auth: true }),
   adminCreateCategory: (body: any) => request("/categories", { method: "POST", body: JSON.stringify(body), auth: true }),
