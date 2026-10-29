@@ -4,9 +4,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
-import { api, fileUrl } from "@/src/api";
+import { api, fileUrl, API_URL } from "@/src/api";
+import { Linking } from "react-native";
 import { useAuth } from "@/src/auth-context";
 import { useLang } from "@/src/i18n";
+import { useConfirm } from "@/src/confirm";
+import { useToast } from "@/src/toast";
+import { translateApiError } from "@/src/errors";
 import { colors, spacing, radius } from "@/src/theme";
 
 export default function ProfileScreen() {
@@ -14,6 +18,8 @@ export default function ProfileScreen() {
   const router = useRouter();
   const { user, logout } = useAuth();
   const { t, lang, setLang } = useLang();
+  const toast = useToast();
+  const { confirm } = useConfirm();
 
   const pendingQ = useQuery({
     queryKey: ["requests-pending-count"],
@@ -22,6 +28,25 @@ export default function ProfileScreen() {
     refetchInterval: 15000,
   });
   const pending = pendingQ.data?.count ?? 0;
+
+  const onDeleteAccount = async () => {
+    const ok = await confirm({
+      title: t("delete_account"),
+      message: t("delete_account_warning"),
+      confirmLabel: t("delete_account"),
+      cancelLabel: t("cancel"),
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteAccount();
+      toast.show(t("account_deleted_goodbye"), "success");
+      await logout();
+      router.replace("/phone-login");
+    } catch (e: any) {
+      toast.show(translateApiError(e, t), "error");
+    }
+  };
 
   const onLogout = async () => {
     await logout();
@@ -98,6 +123,18 @@ export default function ProfileScreen() {
         </Pressable>
       )}
 
+      <Text style={styles.sec}>{t("legal")}</Text>
+      <Pressable testID="goto-privacy" style={styles.row} onPress={() => Linking.openURL(`${API_URL.replace(/\/api$/, "")}/privacy`)}>
+        <MaterialDesignIcons name="shield-lock-outline" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("privacy_policy")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
+      <Pressable testID="goto-terms" style={styles.row} onPress={() => Linking.openURL(`${API_URL.replace(/\/api$/, "")}/terms`)}>
+        <MaterialDesignIcons name="file-document-outline" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("terms_of_use")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
+
       <Text style={styles.sec}>{t("change_language")}</Text>
       <View style={styles.langRow}>
         <Pressable testID="lang-en" onPress={() => setLang("en")} style={[styles.langBtn, lang === "en" && styles.langBtnActive]}>
@@ -107,6 +144,11 @@ export default function ProfileScreen() {
           <Text style={[styles.langText, lang === "hi" && styles.langTextActive]}>हिंदी</Text>
         </Pressable>
       </View>
+
+      <Pressable testID="delete-account-btn" onPress={onDeleteAccount} style={[styles.logoutBtn, styles.deleteBtn]}>
+        <MaterialDesignIcons name="account-remove-outline" size={20} color={colors.error} />
+        <Text style={styles.logoutText}>{t("delete_account")}</Text>
+      </Pressable>
 
       <Pressable testID="logout-btn" onPress={onLogout} style={styles.logoutBtn}>
         <MaterialDesignIcons name="logout" size={20} color={colors.error} />
@@ -138,6 +180,7 @@ const styles = StyleSheet.create({
   langText: { fontSize: 15, fontWeight: "600", color: colors.onSurface },
   langTextActive: { color: colors.onBrandPrimary },
   logoutBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: spacing.xl, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.error, paddingVertical: 14, borderRadius: radius.md },
+  deleteBtn: { marginTop: spacing.sm, borderColor: colors.error },
   logoutText: { color: colors.error, fontWeight: "700", fontSize: 15 },
   hint: { fontSize: 15, color: colors.muted, marginBottom: spacing.md },
   btn: { backgroundColor: colors.brandPrimary, paddingVertical: 14, paddingHorizontal: 32, borderRadius: radius.lg },
