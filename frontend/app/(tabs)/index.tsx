@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { View, Text, StyleSheet, FlatList, Pressable, TextInput, ScrollView, RefreshControl, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, FlatList, Pressable, TextInput, ScrollView, RefreshControl, ActivityIndicator, BackHandler, Platform } from "react-native";
 import { Image } from "expo-image";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useQuery } from "@tanstack/react-query";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
@@ -11,6 +11,7 @@ import { useLang } from "@/src/i18n";
 import { useFavorites } from "@/src/favorites-context";
 import { useAuth } from "@/src/auth-context";
 import { useDebounced } from "@/src/use-debounced";
+import { useConfirm } from "@/src/confirm";
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
@@ -18,6 +19,28 @@ export default function HomeScreen() {
   const { t, lang } = useLang();
   const { user } = useAuth();
   const { isFav, toggle } = useFavorites();
+  const { confirm } = useConfirm();
+
+  // Android back on the home screen used to close the app instantly, which made
+  // accidental exits easy. Ask first, and only while Home is the focused tab.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== "android") return;
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        confirm({
+          title: t("exit_title"),
+          message: t("exit_message"),
+          confirmLabel: t("exit"),
+          cancelLabel: t("cancel"),
+          destructive: true,
+        }).then((ok) => {
+          if (ok) BackHandler.exitApp();
+        });
+        return true; // handled - don't exit immediately
+      });
+      return () => sub.remove();
+    }, [confirm, t]),
+  );
   const [category, setCategory] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   // The input updates immediately; the API is only asked once typing pauses.

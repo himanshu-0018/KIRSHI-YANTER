@@ -6,6 +6,8 @@ import {
 import { useRouter, Redirect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { WALKTHROUGH_KEY } from "./walkthrough";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
 import { api, fileUrl } from "@/src/api";
 import { useLang } from "@/src/i18n";
@@ -76,8 +78,16 @@ export default function CompleteProfileScreen() {
       });
       await refresh();
       toast.show(t("profile_saved"), "success");
-      if (isEdit) router.back();
-      else router.replace("/(tabs)");
+      if (isEdit) {
+        router.back();
+      } else {
+        // First-time users get a three-slide tour, then land on the feed.
+        let seen: string | null = null;
+        try {
+          seen = await AsyncStorage.getItem(WALKTHROUGH_KEY);
+        } catch {}
+        router.replace(seen ? "/(tabs)" : "/walkthrough");
+      }
     } catch (e: any) {
       setErr(translateApiError(e, t));
     } finally { setSaving(false); }

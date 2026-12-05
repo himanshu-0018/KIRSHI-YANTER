@@ -5,13 +5,17 @@ import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import MaterialDesignIcons from "@react-native-vector-icons/material-design-icons";
 import { api, fileUrl, API_URL } from "@/src/api";
-import { Linking } from "react-native";
+import { Linking, Share } from "react-native";
 import { useAuth } from "@/src/auth-context";
 import { useLang } from "@/src/i18n";
 import { useConfirm } from "@/src/confirm";
 import { useToast } from "@/src/toast";
 import { translateApiError } from "@/src/errors";
 import { colors, spacing, radius } from "@/src/theme";
+
+const PLAY_PACKAGE = "com.himanshu.krishiyanter";
+const PLAY_WEB = `https://play.google.com/store/apps/details?id=${PLAY_PACKAGE}`;
+const PLAY_MARKET = `market://details?id=${PLAY_PACKAGE}`;
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -122,6 +126,39 @@ export default function ProfileScreen() {
           <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
         </Pressable>
       )}
+
+      <Text style={styles.sec}>{t("settings")}</Text>
+      <Pressable
+        testID="rate-app"
+        style={styles.row}
+        onPress={async () => {
+          try {
+            await Linking.openURL(PLAY_MARKET);
+          } catch {
+            Linking.openURL(PLAY_WEB);
+          }
+        }}
+      >
+        <MaterialDesignIcons name="star-outline" size={22} color={colors.brandSecondary} />
+        <Text style={styles.rowText}>{t("rate_app")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
+
+      <Pressable
+        testID="share-app"
+        style={styles.row}
+        onPress={async () => {
+          try {
+            await Share.share({
+              message: `${t("share_message")}${PLAY_WEB}`,
+            });
+          } catch {}
+        }}
+      >
+        <MaterialDesignIcons name="share-variant-outline" size={22} color={colors.brandPrimary} />
+        <Text style={styles.rowText}>{t("share_app")}</Text>
+        <MaterialDesignIcons name="chevron-right" size={22} color={colors.muted} />
+      </Pressable>
 
       <Text style={styles.sec}>{t("legal")}</Text>
       <Pressable testID="goto-privacy" style={styles.row} onPress={() => Linking.openURL(`${API_URL.replace(/\/api$/, "")}/privacy`)}>
